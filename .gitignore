@@ -1,0 +1,16 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Downloaded data is reproducible from scripts/download_data.py, so it stays out of git
+data/
+
+# Personal instructions for Claude, kept out of the repo
+CLAUDE.md
