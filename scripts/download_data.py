@@ -1,4 +1,4 @@
-"""Download three years of hourly weather for Trento from the Open-Meteo archive API.
+"""Download ten years of hourly weather for Trento from the Open-Meteo archive API.
 
 Saves data/raw/trento_hourly_utc.csv and prints checks for missing hours,
 duplicated hours and empty values. The file is saved exactly as received:
@@ -18,11 +18,15 @@ API_URL = "https://archive-api.open-meteo.com/v1/archive"
 LATITUDE = 46.07
 LONGITUDE = 11.12
 
-# Fixed dates rather than "the last three years from today", so re-running the
+# Fixed dates rather than "the last N years from today", so re-running the
 # script gives the same file. Ending a month before the download date keeps us
 # clear of the most recent days, which the archive fills with provisional
 # values and revises later.
-START_DATE = "2023-11-01"
+#
+# Ten years, so train, validation and test can each be at least a full year
+# (train 8, validation 1, test 1). The start was moved back from 2023-11-01 in
+# stage 2; the end stays put so the test year doesn't change.
+START_DATE = "2016-11-01"
 END_DATE = "2026-10-31"
 
 # Temperature is the target. Humidity and pressure are downloaded now so later

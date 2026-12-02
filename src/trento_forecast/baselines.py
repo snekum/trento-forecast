@@ -46,7 +46,8 @@ def shifted_seasonal_naive(history: pd.DataFrame) -> np.ndarray:
     Persistence knows the current level but not the daily shape; seasonal
     naive knows the shape but its level is 24 hours old. This uses both.
 
-    Why it fades: on the two pre-test years, the change over the last 24 hours
+    Why it fades: on the two years before the test year (2023-11 to 2025-10,
+    all the pre-test data we had in stage 1), the change over the last 24 hours
     did not carry on into the next 24 (correlation -0.18; it tends to partly
     reverse). A full shift at every horizon scored MAE 1.73 there, worse than
     plain seasonal naive (1.63). Fading it scored 1.42.

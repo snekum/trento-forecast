@@ -67,7 +67,7 @@ def rolling_origin_evaluate(
     build their inputs from `history` only, and be trained on data before the
     first origin.
     """
-    _check_hourly_utc(data)
+    check_hourly_utc(data.index)
 
     origins = test_origins(data.index, test_days, horizon)
     forecasts, actuals, kept, skipped = [], [], [], []
@@ -105,10 +105,10 @@ def rolling_origin_evaluate(
     )
 
 
-def _check_hourly_utc(data: pd.DataFrame) -> None:
-    # The evaluator finds "yesterday" and "the next 24 hours" by counting rows,
-    # which is only correct if every row is exactly one UTC hour after the last.
-    idx = data.index
+def check_hourly_utc(idx: pd.Index) -> None:
+    # The evaluator and the windowing code find "yesterday" and "the next 24
+    # hours" by counting rows, which is only correct if every row is exactly
+    # one UTC hour after the last.
     if not isinstance(idx, pd.DatetimeIndex) or idx.tz is None or str(idx.tz) != "UTC":
         raise ValueError("data must have a UTC DatetimeIndex")
     steps = idx.to_series().diff().dropna()

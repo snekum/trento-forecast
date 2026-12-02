@@ -12,5 +12,8 @@ wheels/
 # Downloaded data is reproducible from scripts/download_data.py, so it stays out of git
 data/
 
+# Trained model checkpoints are rebuilt by the notebooks with a fixed seed, so they stay out of git too
+models/
+
 # Personal instructions for Claude, kept out of the repo
 CLAUDE.md

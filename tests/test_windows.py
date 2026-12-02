@@ -1,0 +1,89 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from trento_forecast.windows import make_windows, time_split
+
+
+def hourly_index(days: int, start: str = "2024-01-01") -> pd.DatetimeIndex:
+    return pd.date_range(start, periods=days * 24, freq="h", tz="UTC", name="time")
+
+
+# --- make_windows -----------------------------------------------------------
+
+def test_windows_line_up_with_their_origin():
+    # When every value equals its own row position, each number in X and Y
+    # says exactly which row it came from, so off-by-one errors show up.
+    values = np.arange(1000, dtype=float)
+    X, Y = make_windows(values, [168, 500, 976])
+
+    assert X.shape == (3, 168) and Y.shape == (3, 24)
+    for i, p in enumerate([168, 500, 976]):
+        assert X[i, 0] == p - 168  # oldest input hour
+        assert X[i, -1] == p - 1  # newest input: the hour just before the origin
+        assert Y[i, 0] == p  # first answer: the origin hour itself (horizon 1)
+        assert Y[i, -1] == p + 23  # last answer: horizon 24
+
+
+def test_windows_refuse_to_run_off_either_end():
+    values = np.arange(1000, dtype=float)
+    with pytest.raises(ValueError, match="history"):
+        make_windows(values, [167])
+    with pytest.raises(ValueError, match="answer"):
+        make_windows(values, [977])  # needs rows 977..1000, but the last row is 999
+
+
+def test_windows_refuse_nan_only_inside_a_window():
+    values = np.arange(1000, dtype=float)
+    values[600] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        make_windows(values, [700])  # row 600 is in this window's input
+    with pytest.raises(ValueError, match="NaN"):
+        make_windows(values, [590])  # ... and in this one's answer
+    make_windows(values, [300, 800])  # neither window touches row 600
+
+
+# --- time_split -------------------------------------------------------------
+
+def test_no_answer_crosses_into_the_next_period():
+    index = hourly_index(40)
+    val_start, test_start = index[20 * 24], index[30 * 24]
+    split = time_split(index, val_start, test_start)
+
+    train_last_answer = index[split.train + 23]
+    val_last_answer = index[split.val + 23]
+    assert train_last_answer.max() < val_start
+    assert val_last_answer.max() < test_start
+    assert index[split.val].min() >= val_start
+
+
+def test_train_uses_every_hour_and_reaches_right_up_to_validation():
+    index = hourly_index(40)
+    val_start, test_start = index[20 * 24], index[30 * 24]
+    split = time_split(index, val_start, test_start)
+
+    # Every hour from the first with a full week of history ...
+    assert split.train[0] == 168
+    assert (np.diff(split.train) == 1).all()
+    # ... up to the last origin whose answer ends exactly one hour before
+    # validation starts. The rule shouldn't throw away more than it must.
+    assert index[split.train[-1] + 23] == val_start - pd.Timedelta(hours=1)
+    assert len(split.train) == 20 * 24 - 24 - 168 + 1
+
+
+def test_validation_is_one_midnight_origin_per_day():
+    index = hourly_index(40)
+    val_start, test_start = index[20 * 24], index[30 * 24]
+    split = time_split(index, val_start, test_start)
+
+    origins = index[split.val]
+    assert (origins.hour == 0).all()
+    assert len(origins) == 10  # days 20 to 29; day 29's answer ends at 23:00, before the test
+
+
+def test_split_refuses_gaps_and_wrong_order():
+    index = hourly_index(40)
+    with pytest.raises(ValueError, match="gaps"):
+        time_split(index.delete(300), index[20 * 24], index[30 * 24])
+    with pytest.raises(ValueError, match="before"):
+        time_split(index, index[30 * 24], index[20 * 24])
