@@ -32,7 +32,64 @@ class LinearNet(nn.Module):
         return self.linear(x)
 
 
+class MLP(nn.Module):
+    """Linear layers with a ReLU bend between them:
+
+        input_len -> hidden -> ReLU -> ... (n_hidden times) ... -> horizon
+
+    Each hidden unit is a weighted sum of the layer before: a feature that
+    training invents. ReLU, max(0, x), lets a feature be "off" in some
+    situations and "on" in others. Without it the stacked layers would
+    multiply out into a single weight table, the linear model again; with
+    it, the network can follow different linear rules in different kinds of
+    weather.
+
+    ReLU rather than sigmoid or tanh because those flatten out for large
+    inputs and then pass almost no gradient back, so learning stalls. Width
+    and depth are hyperparameters, chosen on the validation year.
+    """
+
+    def __init__(self, input_len: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
+                 horizon: int = HORIZON):
+        super().__init__()
+        if n_hidden < 1:
+            raise ValueError("an MLP needs at least one hidden layer; use LinearNet for none")
+        self.config = {"input_len": input_len, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
+        layers: list[nn.Module] = []
+        width_in = input_len
+        for _ in range(n_hidden):
+            layers += [nn.Linear(width_in, hidden), nn.ReLU()]
+            width_in = hidden
+        layers.append(nn.Linear(width_in, horizon))  # no ReLU on the output: temperatures can be negative
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+class LinearPlusMLP(nn.Module):
+    """forecast = linear part + MLP part, added together.
+
+    The plain MLP lost to the linear model for the first few hours: copying
+    the latest reading is one straight line for the linear model, but the MLP
+    has to rebuild it from bent pieces. Here a straight path (a skip
+    connection) does the copying, and the MLP only has to learn corrections
+    on top, such as the afternoon where the linear model is weakest. With the
+    MLP's output at zero, this is exactly the linear model.
+    """
+
+    def __init__(self, input_len: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
+                 horizon: int = HORIZON):
+        super().__init__()
+        self.config = {"input_len": input_len, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
+        self.linear = nn.Linear(input_len, horizon)
+        self.mlp = MLP(input_len, hidden, n_hidden, horizon)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x) + self.mlp(x)
+
+
 # Name -> class, so a checkpoint can store a plain string and loading can
 # rebuild the right network. torch.load(weights_only=True) won't unpickle a
 # class, only plain data, so the name is what gets saved.
-MODELS: dict[str, type[nn.Module]] = {"LinearNet": LinearNet}
+MODELS: dict[str, type[nn.Module]] = {"LinearNet": LinearNet, "MLP": MLP, "LinearPlusMLP": LinearPlusMLP}

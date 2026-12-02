@@ -56,12 +56,14 @@ Open-Meteo's local-time option goes wrong in a different way. When asked for `ti
 
 **Tested in `tests/test_evaluation.py`.** A "spy" forecaster checks that the newest hour it's given is always exactly one hour before the origin. Breaking the evaluator on purpose, by handing over the origin hour too, makes that test fail. The other tests check the scores against hand-worked answers on synthetic data where every day is identical.
 
-## Baseline results (test year, 2025-11-01 to 2026-10-31)
+## Results (test year, 2025-11-01 to 2026-10-31)
 
-**The bar to beat is shifted seasonal naive: MAE 1.34 °C, RMSE 1.87 °C.**
+**The best baseline is shifted seasonal naive: MAE 1.34 °C, RMSE 1.87 °C. The current bar is MLP 64 × 2: MAE 1.21 °C, RMSE 1.67 °C averaged over three seeds (the saved model, seed 0 chosen on validation: 1.20 / 1.68).**
 
-| Baseline | MAE | RMSE | Skill vs climatology |
+| Model | MAE | RMSE | Skill vs climatology |
 |---|---|---|---|
+| MLP 64×2 (stage 2; mean of 3 seeds, range in brackets) | 1.21 (1.20–1.23) | 1.67 (1.66–1.68) | 0.52 |
+| Linear model (stage 2; mean of 2 seeds) | 1.24 (1.23–1.25) | 1.72 (1.72–1.72) | 0.51 |
 | Shifted seasonal naive | 1.34 | 1.87 | 0.47 |
 | Seasonal naive | 1.56 | 2.11 | 0.38 |
 | Climatology (9 years) | 2.52 | 3.07 | 0 |
@@ -115,3 +117,64 @@ Open-Meteo's local-time option goes wrong in a different way. When asked for `ti
 - **It does at forecast time exactly what training did:** take the last 168 hours, scale them with the saved training mean and std, run the network, and undo the scaling. A test cuts the same origin both ways, through `make_windows` as in training and through the forecaster, and requires identical output. If those two paths drifted apart (training-serving skew), the model would quietly be fed hours in the wrong columns. Planting an off-by-one on purpose makes that test fail.
 - **It refuses origins at or before `data_until`** (2025-10-31 23:00 for our split), like Climatology refuses origins inside its training years. The first test origin, 2025-11-01 00:00, is the first hour it's allowed to forecast.
 - **It checks the last 168 hours are consecutive UTC hours with no missing values**, using the evaluator's own check. The network learned "column 167 is the hour before the origin"; a gap would shift every column by an hour without raising an error.
+
+**Linear model on the test year: MAE 1.23 °C, RMSE 1.72 °C, against 1.34 and 1.87 for shifted seasonal naive. Both are 8% lower, and it's the new bar** (`notebooks/03_linear_and_splits.ipynb`, checkpoint `models/linear.pt`, seed 0, best epoch 53 of 63).
+- **Lower MAE at all 24 horizons.** The gain is 0.12 to 0.18 °C from 01:00 to 12:00 UTC and 0.02 to 0.04 °C at 21:00 to 23:00. The afternoon (12:00 to 16:00 UTC, MAE 1.56 to 1.65) is still the weakest part.
+- **Beats shifted seasonal naive on 63% of days, and in every season.** It doesn't fix the big weather changes: 4.1 °C off on the 26 March 2026 cold snap, where persistence managed 2.1.
+- **No bias (−0.006 °C) on the warmest test year of the ten.** Each row of weights adds up to 0.97 to 1.03, and the leftover constant is −0.40 to +0.50 °C. So the forecast is a blend of past temperatures and moves with the current level, where climatology learned the cooler past's level and runs 1.13 °C cold.
+- **What it learned:** heavy weight on the latest hour for the first horizons (1.16 at horizon 1, 0.44 at horizon 13), plus the same hour on each of the previous seven days (0.23 for yesterday at horizon 13, about 0.05 to 0.08 for each earlier day). It's persistence and a week-averaged seasonal naive, mixed by the data.
+- **Validation (1.249) and test (1.230) agree**, so stopping on the validation year didn't visibly flatter it. This is one seed and one test year; an 8% gap that holds at every hour is very unlikely to be noise, but small gaps between later models will need several seeds.
+
+**Counted, not trained: what a random split would have leaked** (last section of notebook 03). We shuffled every hourly origin before the test year and held out one ninth, the same share as one year in nine. That leaves 69,953 training windows, almost exactly our 69,937. Then we measured how close each validation window sits to the training set:
+
+| | Random split | Time split (ours) |
+|---|---|---|
+| Validation windows with a training window within 1 hour | 98.7% | 0% |
+| ... within 24 hours | 100% | 0.3% (the first validation day only) |
+| Median distance to the nearest training window | 1 hour | 4,392 hours (about six months) |
+| Validation answer hours that were also training answers | 100% | 0% |
+
+Under a random split, the validation score would be measured on hours the model was trained to predict, so it would mostly measure memory, and early stopping would trust it. Under the time split no validation answer was ever a training answer, which is why validation (1.249) predicted the test score (1.230) so well. We didn't train a model on the random split. The counts show the leak directly, and a model with 4,056 weights can't memorise much, so the score gap could have looked misleadingly small.
+
+**The MLP: linear layers with a ReLU bend between them** (`MLP` in `src/trento_forecast/networks.py`). The default is 168 → 256 → 256 → 24, which is 115,224 weights, 28 times the linear model. Width and depth are hyperparameters, chosen on the validation year (next steps). The output layer has no ReLU, because temperatures can be negative.
+- **Why the bend.** Without an activation function between them, stacked linear layers multiply out into one weight table, the linear model again. A test proves it on a pattern no weighted sum can follow: the answer is the size of the last input, whatever its sign (a V shape). The linear model gets validation MAE 0.484, barely better than predicting the average (0.490). A small MLP with one hidden layer of 32 units gets 0.017. With ReLU swapped for "do nothing", the same MLP scores 0.483, the same as linear.
+- **Why ReLU** (`max(0, x)`) and not sigmoid or tanh: those flatten out for large inputs and then pass almost no gradient back, so learning stalls. ReLU doesn't flatten for positive values and is the standard default. Its known weakness is units stuck at 0 ("dead"), which we'll measure after training rather than assume. We don't sweep activation functions: for a small MLP they rarely matter compared with size and inputs.
+
+**First MLP run (256 × 2, seed 0), validation year only** (`notebooks/04_mlp.ipynb`). The test year stays closed until the size is chosen and several seeds are trained.
+- **Validation MAE 1.212 °C against 1.249 for the linear model (RMSE 1.600 against 1.667), but it wins on only 54% of days.** Its validation MAE swings between 1.21 and 1.30 from epoch to epoch, and the best epoch is the lowest of those swings, so part of the lead is luck. Seeds will tell.
+- **It fits the training years better than any linear model can:** training loss 0.042 against the least-squares floor of 0.0516. Its validation loss doesn't follow, and early stopping cut training at epoch 21 (best at 11). Training loss dropping below validation loss around epoch 17 was the first sign of memorising.
+- **Worse for the first four hours (horizon 1: 0.32 °C against 0.18), better from 04:00 on by 0.03 to 0.09 °C, most of all from 11:00 to 15:00 UTC,** the afternoon where the linear model is weakest. The linear model copies the last reading almost exactly; the MLP has to rebuild that straight line from bent pieces. That suggests a *skip connection*: forecast = linear part + MLP part, so the straight path does the copying and the MLP learns only corrections.
+- **Dead ReLU units:** none in hidden layer 1, 22 of 256 (9%) in hidden layer 2. Not enough to change the activation.
+
+**Size sweep on the validation year (seed 0): smaller is better, and MLP 64 × 2 is the pick** (`notebooks/04_mlp.ipynb`).
+
+| | Weights | Best epoch | Val MAE | Val RMSE |
+|---|---|---|---|---|
+| Linear | 4,056 | 53 | 1.249 | 1.667 |
+| MLP 64×2 | 16,536 | 45 | 1.191 | 1.585 |
+| MLP 256×1 | 49,432 | 22 | 1.198 | 1.591 |
+| MLP 256×2 | 115,224 | 11 | 1.212 | 1.600 |
+| MLP 256×3 | 181,016 | 9 | 1.222 | 1.621 |
+| MLP 1024×2 | 1,247,256 | 6 | 1.245 | 1.624 |
+| Linear + MLP 256×2 (skip connection) | 119,280 | 11 | 1.233 | 1.624 |
+
+- **Validation MAE worsens at every step up in size, and the best epoch comes earlier (45 down to 6).** Bigger networks start memorising sooner. Last week's temperatures hold only a little non-linear pattern, and a small network captures it.
+- **64×2 and 256×1 are within noise** (0.007 apart; epoch-to-epoch wobble 0.014 and 0.024). We set the rule that a tie goes to the smaller model before the sweep ran, so the pick is **64×2**: 16,536 weights, 4 times the linear model. All MLPs have lower RMSE than the linear model (fewer big misses), but they remain worse at 00:00 (0.24 for 64×2, against 0.18).
+- **The skip connection didn't help, for a reason we checked.** Early stopping ends the joint model at epoch 11, when its MLP part peaks, but the straight linear path learns slowly (neighbouring hours are near-duplicates). The linear model alone, stopped at 11 epochs, puts only +0.48 on the last hour for horizon 1 (+1.16 when fully trained), and its 00:00 error is 0.36, matching the skip model's 0.38. The idea isn't disproved: the two parts learn at different speeds.
+- **A warm-started skip connection didn't work either: validation MAE 1.255.** Its straight path started as the trained linear model and its MLP branch started at zero output, so at epoch 0 it *was* the linear model (1.249). It kept the copying (00:00 error 0.22; weight on the last hour stayed about 1.17), but never learned the afternoon (1.64 from 11:00 to 15:00, against 1.55 for MLP 64×2). It got worse in the first epoch and stopped at epoch 14 (best 4). The likely reason, not verified, is the same speed mismatch the other way round: early updates disturb the already-tuned straight path while the MLP branch needs dozens of epochs to learn corrections. The rule set beforehand required beating MLP 64×2 by more than about 0.02; it lost by 0.064, so **MLP 64×2 goes forward alone.**
+- **Lesson:** we already knew the linear path needs about 50 epochs (step 5b) and the MLP stops around epoch 11 (M2). Those two facts predicted the first skip result. In standard residual networks the shortcut is the identity, with nothing to learn; ours was a learned layer, and learning it was the slow part.
+- **Linear + MLP 64×2, trained jointly from scratch: validation MAE 1.219.** The earlier skip runs used 256×2 because they were planned before the sweep. With 64×2 the model trained longer (best epoch 25), as predicted, but the straight path still only reached +0.46 on the last hour, and the 00:00 error (0.25) matched plain 64×2's. The likely reason: joint training gives the job to whichever branch reduces the shared error fastest. The slow linear path loses that race to the MLP branch, and then gets little error signal left to learn from. It lost to MLP 64×2 by 0.028, so the skip-connection experiments end there: three versions (from scratch with 256×2, warm-started 256×2, from scratch with 64×2), none better than the plain small MLP.
+- **Why the warm start went wrong, in fine-tuning terms:** a warm start followed by more training is fine-tuning, and we ran it with from-scratch settings. The learning rate stayed at 0.001, where fine-tuning usually uses something like 10 times smaller, and nothing was frozen. Our loop also only scores after each epoch, so the starting point (1.249) was never a candidate to return. The usual fixes (a smaller learning rate for the pretrained part, freezing it at first, scoring the starting model) are what a continual-learning setup would need too.
+
+**Seeds and the test year: MLP 64×2 beats the linear model, modestly** (`notebooks/04_mlp.ipynb`; saved as `models/mlp.pt`).
+
+| Test year | Seeds | MAE: mean (range) | RMSE: mean (range) |
+|---|---|---|---|
+| Linear | 0, 1 | 1.238 (1.230–1.245) | 1.720 (1.715–1.724) |
+| MLP 64×2 | 0, 1, 2 | 1.211 (1.202–1.227) | 1.672 (1.657–1.683) |
+
+- **2% lower MAE and 3% lower RMSE on average, and every MLP seed beats every linear seed on both.** On MAE the ranges nearly touch (1.227 against 1.230), so the gain is real but small, as the size sweep suggested.
+- **The saved model is seed 0, picked on validation (1.191); its test MAE is 1.202.** The other seeds scored 1.213 and 1.214 on validation, so seed 0's validation score was partly luck (the winner's curse). We quote the mean and range, not the single best seed.
+- **The linear model also depends on its seed** (test 1.230 against 1.245), which I hadn't expected. It has one best answer, but early stopping halts before reaching it: seed 1 stopped at epoch 36 (best 26), against 63 (best 53) for seed 0.
+- **Where the gain shows up isn't stable from year to year.** On the test year the MLP gains from 01:00 to 07:00 UTC (0.04 to 0.15 °C) and is slightly worse in the afternoon. On the validation year it gained most in the afternoon. The overall gain held across the two years; the hours it came from didn't.
+- **It's mostly a winter gain** (1.12 °C against 1.23; within 0.01 in the other seasons), which fits stage 1's finding that winter days are the least alike. It's still worse at 00:00 (0.25 against 0.20). The bias is small (−0.02 to +0.05 °C across seeds).
