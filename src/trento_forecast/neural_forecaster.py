@@ -9,24 +9,27 @@ import pandas as pd
 import torch
 from torch import nn
 
-from trento_forecast.checkpoint import load_checkpoint
+from trento_forecast.checkpoint import as_spec, check_sizes_match, load_checkpoint
 from trento_forecast.evaluation import check_hourly_utc
-from trento_forecast.interface import TARGET
+from trento_forecast.features import InputSpec
 from trento_forecast.scaling import Standardizer
 
 
 class NeuralForecaster:
-    def __init__(self, model: nn.Module, scaler: Standardizer, data_until: pd.Timestamp):
+    def __init__(self, model: nn.Module, inputs: InputSpec | Standardizer, data_until: pd.Timestamp):
+        """inputs: the InputSpec the model was trained with, or a single
+        scaler for a temperature-only model from stage 2."""
         self.model = model.eval()
-        self.scaler = scaler
+        self.spec = as_spec(inputs)
+        check_sizes_match(model, self.spec)
         self.data_until = pd.Timestamp(data_until)
-        self.input_len = model.config["input_len"]
+        self.input_len = self.spec.input_len
         self.horizon = model.config["horizon"]
 
     @classmethod
     def load(cls, path: str | Path) -> "NeuralForecaster":
-        model, scaler, data_until, _ = load_checkpoint(path)
-        return cls(model, scaler, data_until)
+        model, spec, data_until, _ = load_checkpoint(path)
+        return cls(model, spec, data_until)
 
     def __call__(self, history: pd.DataFrame) -> np.ndarray:
         origin = history.index[-1] + pd.Timedelta(hours=1)
@@ -36,21 +39,27 @@ class NeuralForecaster:
             raise ValueError(f"model was trained or validated on data up to {self.data_until}, "
                              f"so it can't fairly forecast from {origin}")
 
-        recent = history[TARGET].iloc[-self.input_len:]
+        missing = [c for c in self.spec.columns if c not in history.columns]
+        if missing:
+            raise ValueError(f"history has no {missing} column, which this model reads")
+        recent = history[list(self.spec.columns)].iloc[-self.input_len:]
         if len(recent) < self.input_len:
             raise ValueError(f"need {self.input_len} hours of history, got {len(recent)}")
-        # The network learned "column 167 is the hour just before the origin,
-        # column 144 is 24 hours before that". A gap would shift every column
-        # by an hour without any error, so check the window is truly 168
-        # consecutive UTC hours, with the evaluator's own check.
+        # The network learned "slot j is 168 - j hours before the origin". A
+        # gap would shift every slot by an hour without any error, so check
+        # the window is truly 168 consecutive UTC hours, with the evaluator's
+        # own check. (spec.inputs checks this too; this one names the origin.)
         check_hourly_utc(recent.index)
-        x = recent.to_numpy(dtype=float)
-        if np.isnan(x).any():
+        if recent.isna().to_numpy().any():
             raise ValueError(f"missing values in the {self.input_len} hours before {origin}")
 
-        # Exactly what training did: scale with the saved training mean and
-        # std, run the network, undo the scaling.
-        z = torch.as_tensor(self.scaler.transform(x), dtype=torch.float32)[None, :]  # a batch of one
+        # Exactly what training did, through the same function: scale each
+        # column with its saved training scaler, flatten hour by hour, add
+        # the calendar for this origin. Only the last week is passed, so the
+        # origin sits at position input_len, one past the end.
+        x = self.spec.inputs(recent, [self.input_len])
+        z = torch.as_tensor(x, dtype=torch.float32)  # already a batch of one: shape (1, n_inputs)
         with torch.no_grad():
             out = self.model(z)[0].numpy()
-        return self.scaler.inverse(out)
+        # Only temperature comes out, so only its scaling is undone.
+        return self.spec.target_scaler.inverse(out)

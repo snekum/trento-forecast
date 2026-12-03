@@ -43,6 +43,58 @@ def test_windows_refuse_nan_only_inside_a_window():
     make_windows(values, [300, 800])  # neither window touches row 600
 
 
+def several_columns(n_rows: int = 1000) -> np.ndarray:
+    # Column c holds row + 10000 * c, so every number says both which row and
+    # which column it came from: 20500 is row 500 of column 2.
+    rows = np.arange(n_rows, dtype=float)
+    return np.stack([rows, rows + 10_000, rows + 20_000], axis=1)
+
+
+def test_several_columns_share_the_same_hours():
+    X, Y = make_windows(several_columns(), [168, 500, 976])
+
+    assert X.shape == (3, 168, 3) and Y.shape == (3, 24)
+    for i, p in enumerate([168, 500, 976]):
+        for c in range(3):
+            # Position j is the same hour in every column. If the columns got
+            # shifted against each other, humidity from one hour would sit
+            # next to temperature from another and nothing would complain.
+            assert X[i, 0, c] == p - 168 + 10_000 * c
+            assert X[i, -1, c] == p - 1 + 10_000 * c
+        # The answer is the target column only (column 0 by default).
+        assert Y[i, 0] == p and Y[i, -1] == p + 23
+
+
+def test_target_column_can_be_chosen():
+    _, Y = make_windows(several_columns(), [500], target_col=2)
+    assert Y[0, 0] == 20_500 and Y[0, -1] == 20_523
+    with pytest.raises(ValueError, match="target_col"):
+        make_windows(several_columns(), [500], target_col=3)
+    with pytest.raises(ValueError, match="target_col"):
+        make_windows(np.arange(1000, dtype=float), [500], target_col=1)
+
+
+def test_one_column_table_matches_one_series():
+    # The one-series path the earlier notebooks use must give the same numbers
+    # as the table path, just without the column axis.
+    values = np.arange(1000, dtype=float)
+    X1, Y1 = make_windows(values, [168, 500])
+    X2, Y2 = make_windows(values[:, None], [168, 500])
+    assert X2.shape == (2, 168, 1)
+    np.testing.assert_array_equal(X1, X2[:, :, 0])
+    np.testing.assert_array_equal(Y1, Y2)
+
+
+def test_nan_in_other_columns_counts_only_in_the_input():
+    values = several_columns()
+    values[600, 1] = np.nan  # a missing humidity reading, say
+    with pytest.raises(ValueError, match="NaN"):
+        make_windows(values, [700])  # row 600 is in the input, where the model reads it
+    # Here row 600 is in the answer rows, where only temperature is used, so
+    # the window is fine.
+    make_windows(values, [590])
+
+
 # --- time_split -------------------------------------------------------------
 
 def test_no_answer_crosses_into_the_next_period():

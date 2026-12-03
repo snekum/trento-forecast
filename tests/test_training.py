@@ -4,16 +4,18 @@ import pytest
 import torch
 
 from trento_forecast.checkpoint import load_checkpoint, save_checkpoint
+from trento_forecast.features import InputSpec
+from trento_forecast.networks import MLP
 from trento_forecast.networks import LinearNet
 from trento_forecast.scaling import Standardizer
-from trento_forecast.training import TrainConfig, mae_celsius, predict_scaled, train
+from trento_forecast.training import History, TrainConfig, mae_celsius, predict_scaled, train
 
 # Small sizes keep these tests fast: 8 hours in, 3 out.
 IN, OUT = 8, 3
 
 
 def small_model():
-    return LinearNet(input_len=IN, horizon=OUT)
+    return LinearNet(n_inputs=IN, horizon=OUT)
 
 
 def synthetic(n: int, seed: int):
@@ -73,11 +75,66 @@ def test_checkpoint_round_trip(tmp_path):
     until = pd.Timestamp("2025-10-31 23:00", tz="UTC")
 
     path = tmp_path / "m.pt"
-    save_checkpoint(path, model, scaler, until, cfg, history)
-    loaded, loaded_scaler, loaded_until, ckpt = load_checkpoint(path)  # weights_only=True inside
+    save_checkpoint(path, model, InputSpec.temperature_only(scaler, input_len=IN), until, cfg, history)
+    loaded, loaded_spec, loaded_until, ckpt = load_checkpoint(path)  # weights_only=True inside
 
     np.testing.assert_array_equal(predict_scaled(loaded, Xv), predict_scaled(model, Xv))
-    assert loaded_scaler == scaler
+    assert loaded_spec == InputSpec.temperature_only(scaler, input_len=IN)
     assert loaded_until == until
-    assert ckpt["model_config"] == {"input_len": IN, "horizon": OUT}
+    assert ckpt["model_config"] == {"n_inputs": IN, "horizon": OUT}
     assert ckpt["best_epoch"] == history.best_epoch
+
+
+# --- checkpoints with an input recipe ----------------------------------------
+
+COLS = ("temperature_2m", "relative_humidity_2m", "surface_pressure")
+UNTIL = pd.Timestamp("2025-10-31 23:00", tz="UTC")
+ONE_EPOCH = History(val_mae=[1.0], best_epoch=1)
+
+
+def three_column_spec(input_len: int = IN) -> InputSpec:
+    scalers = {COLS[0]: Standardizer(14.21, 7.84), COLS[1]: Standardizer(73.42, 15.73),
+               COLS[2]: Standardizer(993.93, 7.38)}
+    return InputSpec(columns=COLS, scalers=scalers, calendar=True, input_len=input_len)
+
+
+def test_checkpoint_keeps_the_whole_input_recipe(tmp_path):
+    spec = three_column_spec()
+    torch.manual_seed(0)
+    model = MLP(n_inputs=spec.n_inputs, hidden=16, n_hidden=2, horizon=OUT)  # 8 hours x 3 + 4 = 28 inputs
+    save_checkpoint(tmp_path / "m.pt", model, spec, UNTIL, TrainConfig(), ONE_EPOCH)
+    loaded, loaded_spec, _, ckpt = load_checkpoint(tmp_path / "m.pt")
+
+    # Columns in the same order, the same three scalers, calendar still on:
+    # without all of these a forecast can't rebuild the input it trained on.
+    assert loaded_spec == spec
+    assert ckpt["model_config"]["n_inputs"] == 28
+    X = np.random.default_rng(0).normal(size=(5, 28))
+    np.testing.assert_array_equal(predict_scaled(loaded, X), predict_scaled(model, X))
+
+
+def test_save_refuses_a_recipe_that_does_not_fit_the_network(tmp_path):
+    spec = three_column_spec()
+    with pytest.raises(ValueError, match="takes 8 inputs"):
+        save_checkpoint(tmp_path / "m.pt", LinearNet(n_inputs=IN, horizon=OUT), spec, UNTIL,
+                        TrainConfig(), ONE_EPOCH)
+
+
+def test_stage_2_checkpoints_still_load_as_temperature_only(tmp_path):
+    # Written in the exact layout stage 2 used for models/linear.pt and mlp.pt:
+    # the size under "input_len" and a bare scaler, no input recipe.
+    model = LinearNet(n_inputs=168, horizon=24)
+    torch.save({
+        "model_name": "LinearNet",
+        "model_config": {"input_len": 168, "horizon": 24},
+        "state_dict": model.state_dict(),
+        "scaler": {"mean": 14.21, "std": 7.84},
+        "data_until": UNTIL.isoformat(),
+        "train_config": {}, "best_epoch": 1, "best_val_mae": 1.0,
+    }, tmp_path / "old.pt")
+    loaded, spec, until, _ = load_checkpoint(tmp_path / "old.pt")
+
+    assert spec == InputSpec.temperature_only(Standardizer(14.21, 7.84))
+    assert spec.n_inputs == 168 and until == UNTIL
+    X = np.random.default_rng(0).normal(size=(3, 168))
+    np.testing.assert_array_equal(predict_scaled(loaded, X), predict_scaled(model, X))

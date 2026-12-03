@@ -108,8 +108,8 @@ def test_the_bend_matters():
     scaler = Standardizer(mean=0.0, std=1.0)
     cfg = TrainConfig(lr=1e-2, max_epochs=60, patience=8)
 
-    linear, _ = train(lambda: LinearNet(input_len=8, horizon=3), X, Y, Xv, Yv, scaler, cfg)
-    mlp, _ = train(lambda: MLP(input_len=8, hidden=32, n_hidden=1, horizon=3), X, Y, Xv, Yv, scaler, cfg)
+    linear, _ = train(lambda: LinearNet(n_inputs=8, horizon=3), X, Y, Xv, Yv, scaler, cfg)
+    mlp, _ = train(lambda: MLP(n_inputs=8, hidden=32, n_hidden=1, horizon=3), X, Y, Xv, Yv, scaler, cfg)
 
     linear_mae = mae_celsius(linear, Xv, Yv, scaler)
     mlp_mae = mae_celsius(mlp, Xv, Yv, scaler)

@@ -1,5 +1,8 @@
-"""The networks themselves. Each takes a batch of scaled input windows,
-shape (batch, input_len), and returns scaled forecasts, shape (batch, horizon).
+"""The networks themselves. Each takes a batch of scaled, flattened inputs,
+shape (batch, n_inputs), and returns scaled forecasts, shape (batch, horizon).
+n_inputs is 168 for temperature alone, or 508 with humidity, pressure and the
+calendar (see InputSpec in features.py); the networks don't need to know
+which numbers are which, only how many there are.
 Scaling, windowing and training live elsewhere, so these stay small enough to
 read at a glance.
 """
@@ -8,12 +11,15 @@ import torch
 from torch import nn
 
 from trento_forecast.interface import HORIZON
+# The default size is temperature alone (168 inputs), so stage 2 code that
+# builds LinearNet() or MLP(hidden=64) without a size keeps working.
 from trento_forecast.windows import INPUT_LEN
 
 
 class LinearNet(nn.Module):
-    """Each of the 24 forecast hours is its own weighted sum of the 168 input
-    hours, plus a constant: y = W x + b, with W of shape (24, 168).
+    """Each of the 24 forecast hours is its own weighted sum of the inputs,
+    plus a constant: y = W x + b, with W of shape (24, n_inputs). With
+    temperature alone that's (24, 168), one weight per past hour.
 
     This is linear regression with 24 outputs, fitted by gradient descent.
     Persistence, seasonal naive and shifted seasonal naive are all special
@@ -22,11 +28,11 @@ class LinearNet(nn.Module):
     years best.
     """
 
-    def __init__(self, input_len: int = INPUT_LEN, horizon: int = HORIZON):
+    def __init__(self, n_inputs: int = INPUT_LEN, horizon: int = HORIZON):
         super().__init__()
         # Kept so a checkpoint can rebuild the same shape before loading weights.
-        self.config = {"input_len": input_len, "horizon": horizon}
-        self.linear = nn.Linear(input_len, horizon)
+        self.config = {"n_inputs": n_inputs, "horizon": horizon}
+        self.linear = nn.Linear(n_inputs, horizon)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.linear(x)
@@ -35,7 +41,7 @@ class LinearNet(nn.Module):
 class MLP(nn.Module):
     """Linear layers with a ReLU bend between them:
 
-        input_len -> hidden -> ReLU -> ... (n_hidden times) ... -> horizon
+        n_inputs -> hidden -> ReLU -> ... (n_hidden times) ... -> horizon
 
     Each hidden unit is a weighted sum of the layer before: a feature that
     training invents. ReLU, max(0, x), lets a feature be "off" in some
@@ -49,14 +55,14 @@ class MLP(nn.Module):
     and depth are hyperparameters, chosen on the validation year.
     """
 
-    def __init__(self, input_len: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
+    def __init__(self, n_inputs: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
                  horizon: int = HORIZON):
         super().__init__()
         if n_hidden < 1:
             raise ValueError("an MLP needs at least one hidden layer; use LinearNet for none")
-        self.config = {"input_len": input_len, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
+        self.config = {"n_inputs": n_inputs, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
         layers: list[nn.Module] = []
-        width_in = input_len
+        width_in = n_inputs
         for _ in range(n_hidden):
             layers += [nn.Linear(width_in, hidden), nn.ReLU()]
             width_in = hidden
@@ -78,12 +84,12 @@ class LinearPlusMLP(nn.Module):
     MLP's output at zero, this is exactly the linear model.
     """
 
-    def __init__(self, input_len: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
+    def __init__(self, n_inputs: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
                  horizon: int = HORIZON):
         super().__init__()
-        self.config = {"input_len": input_len, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
-        self.linear = nn.Linear(input_len, horizon)
-        self.mlp = MLP(input_len, hidden, n_hidden, horizon)
+        self.config = {"n_inputs": n_inputs, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
+        self.linear = nn.Linear(n_inputs, horizon)
+        self.mlp = MLP(n_inputs, hidden, n_hidden, horizon)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.linear(x) + self.mlp(x)

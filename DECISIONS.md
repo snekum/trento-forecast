@@ -182,3 +182,36 @@ Under a random split, the validation score would be measured on hours the model 
 - **The linear model also depends on its seed** (test 1.230 against 1.245), which I hadn't expected. It has one best answer, but early stopping halts before reaching it: seed 1 stopped at epoch 36 (best 26), against 63 (best 53) for seed 0.
 - **Where the gain shows up isn't stable from year to year.** On the test year the MLP gains from 01:00 to 07:00 UTC (0.04 to 0.15 °C) and is slightly worse in the afternoon. On the validation year it gained most in the afternoon. The overall gain held across the two years; the hours it came from didn't.
 - **It's mostly a winter gain** (1.12 °C against 1.23; within 0.01 in the other seasons), which fits stage 1's finding that winter days are the least alike. It's still worse at 00:00 (0.25 against 0.20). The bias is small (−0.02 to +0.05 °C across seeds).
+
+**M5: more inputs. Windows now carry several columns side by side** (`make_windows` in `src/trento_forecast/windows.py`).
+- **The input is (origin, hour, column): all columns over the same 168 hours.** Position j means "168 − j hours before the origin" in every column, so humidity and temperature from the same hour sit together. A test fills each column with numbers that encode both row and column, so a shift between columns would show up.
+- **The answer is temperature only.** Humidity and pressure are there to help predict temperature; we don't forecast them.
+- **A missing value in another column only counts if it falls in the input hours.** In the answer hours only temperature is used, so a gap in humidity there doesn't affect training.
+- **One series still works as before** and gives the same numbers (a test checks this), so notebooks 03 and 04 run unchanged.
+
+**Calendar inputs: hour of day and day of year of the origin, each as sine and cosine** (`calendar_features` in `src/trento_forecast/features.py`).
+- **On a circle, so the ends meet.** As plain numbers, 23:00 and 00:00 would sit 23 apart, and 31 December and 1 January 364 apart. As points on a circle they're one step apart, like any other neighbours. Both sine and cosine are needed: sine alone gives 03:00 and 09:00 the same value.
+- **Once per forecast, for the origin, not once per input hour.** The 168 input hours always sit at the same distance before the origin, so the origin's time fixes all of theirs. A time for every hour would add 672 numbers carrying nothing new.
+- **Day of year is divided by that year's own length (365 or 366).** Every year then goes exactly once round. Our first version divided by 365.25, and a test caught the result: 31 December was 1.25 day-steps from 1 January in ordinary years and 0.25 in leap years.
+- **UTC, like everything else.** A timestamp in another timezone is refused, since its "hour 0" would be a different hour.
+- **What to expect:** validation and test forecasts all start at midnight, so the hour pair is the same (sin 0, cos 1) for every scored forecast. It can only help through training, which uses all 24 start hours. Any gain from the calendar will probably come mostly from day of year, which tells the model how long the day is and so how strong the afternoon sun can get.
+
+**One recipe builds the model input, for training and forecasting alike** (`InputSpec` in `src/trento_forecast/features.py`).
+- **What it holds:** the input columns in order, one scaler per column fitted on the training years, and whether the 4 calendar numbers are added. It will be saved in the checkpoint, so a forecast uses exactly the recipe the model was trained with.
+- **Why one place:** if training and forecasting each had their own "scale, cut, flatten" code, a change to one (a column order, a scaler) would make the model read the wrong number in some slot without any error. That's training-serving skew. A test builds the same origin from the full table (training) and from the history alone (forecasting) and requires identical numbers, calendar included.
+- **Layout of one input:** hour by hour, oldest first, each hour's columns side by side (temperature, humidity, pressure), then the 4 calendar numbers. Any fixed order works for a fully connected layer, since each slot gets its own weight. A test pins the order. Flattening column by column instead, or taking the calendar from the last input hour instead of the origin, each made a test fail when tried on purpose.
+- **Temperature must be one of the inputs.** Every input set we compare keeps it, and its scaler is the one that turns forecasts back into °C.
+- **Input set A gives exactly the stage 2 inputs** (a test checks), so comparing A, B and C compares inputs, not pipelines.
+- **On the real data:** the scalers are temperature 14.21 / 7.84, humidity 73.42 / 15.73, pressure 993.93 / 7.38. Set C has 508 inputs per forecast, and the training set is 69,937 × 508 (284 MB as float64), built in about a second.
+
+**Networks take their input size from the recipe, and checkpoints store the recipe** (`networks.py`, `checkpoint.py`).
+- **`n_inputs` replaces `input_len` in the networks.** It used to mean both "hours in the window" and "numbers into the first layer", which were the same (168) while temperature was the only input. With three columns and the calendar they differ (168 hours, 508 numbers). The window length now lives in the recipe (`InputSpec.input_len`), and the networks only know how many numbers come in. The default is still 168, so stage 2 code runs unchanged.
+- **The checkpoint saves the whole recipe:** columns in order, one scaler per column, calendar on or off. A forecast rebuilds exactly the input the model was trained on from the file alone.
+- **Saving checks that the network and recipe agree on the size,** and stops with a clear message if not. Otherwise the mistake would only show up later, as a shape error at the first forecast.
+- **Stage 2 checkpoints still load,** as input set A (temperature only, one scaler, no calendar). `models/linear.pt` and `models/mlp.pt` still give test MAE 1.230 and 1.202, the same as before. Code that passes a single scaler, as notebooks 03 and 04 do, is treated the same way.
+
+**The forecaster builds its input through the same recipe as training** (`NeuralForecaster` in `src/trento_forecast/neural_forecaster.py`).
+- **At forecast time:** take the last 168 hours of the model's columns, check they're consecutive UTC hours with no missing values, build the input with `spec.inputs()` (the function training uses), run the network, and turn only temperature back into °C.
+- **Tests, now with three columns and the calendar:** the forecaster and the training path give the same forecast for origins at midnight, at 07:00 and on the last full day; changing humidity or pressure inside the last week changes the forecast, and changing them before it doesn't; a missing column or a missing humidity value is refused; a set C model survives saving and loading; it runs in the evaluator.
+- **Broken on purpose:** shifting the forecaster's week back one hour made 4 tests fail. Turning forecasts back into °C with the humidity scaler instead of temperature's made 2 fail.
+- **Stage 2 results unchanged:** `models/linear.pt` and `models/mlp.pt` still score test MAE 1.230 and 1.202.

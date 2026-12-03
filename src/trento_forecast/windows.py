@@ -21,6 +21,7 @@ def make_windows(
     origin_positions: np.ndarray,
     input_len: int = INPUT_LEN,
     horizon: int = HORIZON,
+    target_col: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Cut one (input, answer) pair per origin.
 
@@ -30,32 +31,52 @@ def make_windows(
     evaluator uses, so a model sees the same kind of input in training as in
     the test.
 
-    Returns X with shape (n_origins, input_len) and Y with shape
-    (n_origins, horizon).
+    `values` is either one series, shape (n_rows,), or several columns side
+    by side, shape (n_rows, k). With several columns the input carries all of
+    them over the same 168 hours, but the answer is only the `target_col`
+    column: humidity and pressure help predict temperature, but they aren't
+    what we forecast.
+
+    Returns X with shape (n_origins, input_len) for one series, or
+    (n_origins, input_len, k) for several columns, and Y with shape
+    (n_origins, horizon) either way.
     """
     values = np.asarray(values, dtype=float)
     origins = np.asarray(origin_positions, dtype=np.int64)
-    if values.ndim != 1:
-        raise ValueError(f"values must be one series, got shape {values.shape}")
+    if values.ndim not in (1, 2):
+        raise ValueError(f"values must be one series or a (rows, columns) table, got shape {values.shape}")
+    # Treat one series as a table with one column, so the rest of the code
+    # has a single path; the extra axis is dropped again at the end so the
+    # one-series callers (notebooks 03 and 04) get the shapes they always had.
+    table = values[:, None] if values.ndim == 1 else values
+    if not 0 <= target_col < table.shape[1]:
+        raise ValueError(f"target_col {target_col} is out of range for {table.shape[1]} column(s)")
     if origins.size == 0:
         raise ValueError("no origins given")
     # A window that ran off either end would silently come out shorter, or
     # (with negative positions) wrap round to the end of the series.
     if origins.min() < input_len:
         raise ValueError(f"origin at row {origins.min()} has fewer than {input_len} rows of history")
-    if origins.max() + horizon > len(values):
+    if origins.max() + horizon > len(table):
         raise ValueError(f"origin at row {origins.max()} has fewer than {horizon} rows of answer left")
 
     # One row of positions per origin, built by broadcasting: origin p plus
     # the offsets -168..-1 gives its input rows, p plus 0..23 its answer rows.
-    X = values[origins[:, None] + np.arange(-input_len, 0)]
-    Y = values[origins[:, None] + np.arange(horizon)]
+    # Indexing the table with that (n, 168) grid of row numbers keeps every
+    # column, giving (n, 168, k): the same hours for each variable, so
+    # position j means "168 - j hours before the origin" in all of them.
+    X = table[origins[:, None] + np.arange(-input_len, 0)]
+    Y = table[origins[:, None] + np.arange(horizon), target_col]
 
     # A missing value would turn the loss into NaN and wreck training, so
-    # refuse rather than skip quietly. Our data has none.
-    bad = np.isnan(X).any(axis=1) | np.isnan(Y).any(axis=1)
+    # refuse rather than skip quietly. Our data has none. Only the target
+    # column is checked in the answer rows, since the others never reach the
+    # model from there.
+    bad = np.isnan(X).any(axis=(1, 2)) | np.isnan(Y).any(axis=1)
     if bad.any():
         raise ValueError(f"{bad.sum()} windows contain NaN, first at origin row {origins[bad][0]}")
+    if values.ndim == 1:
+        X = X[:, :, 0]
     return X, Y
 
 
