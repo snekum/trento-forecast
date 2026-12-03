@@ -307,3 +307,16 @@ Under a random split, the validation score would be measured on hours the model 
 - **The last fold is exactly the old split** (train up to 2024-10, validate 2024-25), so its model is the one scored on the test year, and test results stay comparable with the 1.180 bar.
 - **Cost:** three trainings per setting. On the 1979 data that's 377k, 386k and 394k training windows.
 - **Numbers from now on aren't comparable with earlier validation numbers**, which were one year and 8 training years. The test year is the common ground.
+
+**Learning curve on the long history: train on all years from 1979** (`notebooks/07_long_history.ipynb`; set B, no calendar, three rolling folds, MLP averaged over 3 seeds).
+
+| Mean validation MAE, 3 folds | 8 years | 16 | 24 | 32 | all (43–45) |
+|---|---|---|---|---|---|
+| Linear, least squares | 1.260 | 1.259 | 1.256 | 1.256 | 1.257 |
+| MLP 64×2 | 1.307 | 1.249 | 1.217 | 1.191 | 1.174 |
+
+- The MLP improves at every step in every fold. The gains shrink (0.058, 0.032, 0.026, 0.017), and the last one is below 0.02 on average but doesn't go the wrong way in any fold. The linear model is flat.
+- With all the years, the MLP beats the linear model in every fold (by 0.037, 0.098 and 0.112). With 8 years it was behind, so M5's "linear beats the MLP" was mostly a shortage of data.
+- The folds differ in difficulty (2023-24 is about 0.1 harder) by more than the settings differ, which is why settings are compared within each fold.
+- Older, cooler years add only a small cold drift to the linear model (bias −0.012 to −0.034). The MLP's bias is dominated by seed noise.
+- Using all the years matches how the ERA5-trained weather models are trained: GraphCast and FourCastNet both start in 1979. One MLP run now takes 2 to 4 minutes on the CPU.
