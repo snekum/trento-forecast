@@ -90,3 +90,14 @@ def test_window_scaling_runs_and_forecasts_in_celsius(df):
     f = NHITSForecaster.fit(df, VAL_START, VAL_END, replace(TINY, window_scaling=True))
     out = f.forecast_days(df, pd.Timestamp("2024-01-31", tz="UTC"), pd.Timestamp("2024-02-02", tz="UTC"))
     assert out.shape == (2, 24) and np.isfinite(out.to_numpy()).all()
+
+
+def test_longer_horizon_gives_one_full_forecast_per_midnight_that_fits(df):
+    f = NHITSForecaster.fit(df, VAL_START, VAL_END, replace(TINY, horizon=48))
+    start, end = pd.Timestamp("2024-01-31", tz="UTC"), pd.Timestamp("2024-02-05", tz="UTC")
+    days = f.forecast_days(df, start, end)
+    # 5 days in the period, but the last midnight's 48 hours would run past it
+    assert list(days.index) == list(pd.date_range(start, periods=4, freq="D"))
+    assert days.shape == (4, 48)
+    for origin in days.index[:2]:
+        np.testing.assert_allclose(f(df[df.index < origin]), days.loc[origin].to_numpy(), atol=1e-4)

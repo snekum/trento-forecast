@@ -6,10 +6,11 @@ about 960 MB (Lightning, ray, optuna), which the rest of the project, the
 Docker image and CI don't need.
 
 Settings follow the paper's long-horizon experiments (section 4, appendix
-table A3) unless a comment says why not: 3 stacks of one block, two hidden
-layers of 512, max pooling, linear interpolation, Adam at 1e-3 halved three
-times, MAE loss, 256 windows per step, and a fixed number of steps with no
-early stopping. Fixed steps also sidestep a library detail: its early
+table A3) unless a comment says why not: 3 stacks of one block, max pooling,
+linear interpolation, Adam at 1e-3 halved three times, MAE loss, 256 windows
+per step, and a fixed number of steps with no early stopping. One difference:
+each block's MLP is neuralforecast's default, which is deeper than the
+paper's two layers of 512 (see build_nhits). Fixed steps also sidestep a library detail: its early
 stopping halts training but doesn't bring back the best weights.
 """
 
@@ -55,6 +56,10 @@ class NHITSConfig:
     learning_rate: float = 1e-3
     val_check_steps: int = 100  # how often the validation loss is logged; it doesn't stop training
     seed: int = 0
+    # Hours ahead per forecast. 24 everywhere except the horizon experiment
+    # (notebook 11), which tries NHITS at 72, closer to the long horizons it
+    # was designed for.
+    horizon: int = HORIZON
 
 
 def to_nf_frame(frame: pd.DataFrame, spec: InputSpec) -> pd.DataFrame:
@@ -75,7 +80,7 @@ def to_nf_frame(frame: pd.DataFrame, spec: InputSpec) -> pd.DataFrame:
 
 def build_nhits(config: NHITSConfig, hist_exog: list[str]) -> NHITS:
     return NHITS(
-        h=HORIZON,
+        h=config.horizon,
         input_size=config.input_size,
         # Humidity and pressure are known only up to the origin: past-only
         # inputs. No calendar: in M5 it learned the training years' usual
@@ -83,6 +88,13 @@ def build_nhits(config: NHITSConfig, hist_exog: list[str]) -> NHITS:
         hist_exog_list=hist_exog,
         stack_types=["identity"] * 3,
         n_blocks=[1, 1, 1],
+        # neuralforecast's default. Despite its docstring ("for each stack"),
+        # every block gets the whole list and adds one 512->512 layer per entry,
+        # after an input->512 layer with no ReLU before the next. So each block
+        # has input->512, then three 512->512 layers with ReLU, then the output
+        # layer: deeper than the paper's two layers of 512 (table A3). We kept
+        # it because it's what the library and its tutorials run, and the pilot
+        # that chose 5,000 steps used it. About 3.2 million weights in total.
         mlp_units=[[512, 512]] * 3,
         n_pool_kernel_size=[2, 2, 1],
         n_freq_downsample=[4, 2, 1],
@@ -148,10 +160,11 @@ class NHITSForecaster:
         return train.join(val, how="outer").astype(float) * std
 
     def forecast_days(self, frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-        """One forecast per midnight in [start, end), in °C: rows are origins,
-        columns horizons 1..24. Each forecast reads only the input hours
-        before its own origin (the library unfolds fixed-length windows; see
-        the tests)."""
+        """One forecast per midnight in [start, end) whose whole answer fits
+        before `end`, in °C: rows are origins, columns hours ahead
+        1..horizon. Each forecast reads only the input hours before its own
+        origin (the library unfolds fixed-length windows; see the tests)."""
+        h = self.config.horizon
         data = frame[frame.index < end]
         n_hours = int((data.index >= start).sum())
         if n_hours % HORIZON or data.index[-n_hours].hour != 0:
@@ -160,14 +173,14 @@ class NHITSForecaster:
             warnings.simplefilter("ignore")
             cv = self.nf.cross_validation(df=to_nf_frame(data, self.spec), n_windows=None, test_size=n_hours,
                                           step_size=HORIZON, refit=False, use_fitted=True, verbose=False)
-        pred = cv["NHITS"].to_numpy().reshape(-1, HORIZON)
-        origins = pd.DatetimeIndex(cv["ds"].to_numpy()[::HORIZON]).tz_localize("UTC")
+        pred = cv["NHITS"].to_numpy().reshape(-1, h)
+        origins = pd.DatetimeIndex(cv["ds"].to_numpy()[::h]).tz_localize("UTC")
         return pd.DataFrame(self.spec.target_scaler.inverse(pred), index=origins,
-                            columns=range(1, HORIZON + 1)).rename_axis("origin")
+                            columns=range(1, h + 1)).rename_axis("origin")
 
     def __call__(self, history: pd.DataFrame) -> np.ndarray:
         """The Forecaster contract: 24 temperatures in °C from the hours
-        before the origin. Used for the test year, one origin at a time."""
+        before the origin (`horizon` of them, if set otherwise). Used for the test year, one origin at a time."""
         origin = history.index[-1] + pd.Timedelta(hours=1)
         if origin <= self.data_until:
             raise ValueError(f"model was trained or validated on data up to {self.data_until}, "

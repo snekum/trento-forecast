@@ -324,8 +324,9 @@ Under a random split, the validation score would be measured on hours the model 
 **NHITS setup** (`src/trento_forecast/nhits.py`, neuralforecast 3.4.0 as the optional extra `nhits`).
 
 - **Optional extra, not a core dependency:** neuralforecast pulls in about 960 MB (Lightning, ray, optuna). The rest of the project, the Docker image and CI don't need it. The tests for it skip themselves when it isn't installed.
-- **Paper settings, kept as they are** (Challu et al., AAAI 2023, section 4 and table A3): 3 stacks of one block, two hidden layers of 512, max pooling, linear interpolation, Adam at 0.001 halved three times, MAE loss, 256 windows per step, a fixed number of steps. The paper also searched pooling sizes and downsampling ratios (20 tries); we don't have the time, so we use the library's defaults for those.
+- **Paper settings, kept as they are** (Challu et al., AAAI 2023, section 4 and table A3): 3 stacks of one block, max pooling, linear interpolation, Adam at 0.001 halved three times, MAE loss, 256 windows per step, a fixed number of steps. The paper also searched pooling sizes and downsampling ratios (20 tries); we don't have the time, so we use the library's defaults for those.
 - **Changes from the paper, and why:**
+  - Deeper blocks than the paper, found after the runs had started. We use neuralforecast's default `mlp_units`, which gives each block input→512 and then three 512→512 layers with ReLU, against the paper's two layers of 512. The library's docstring suggests one entry per stack, but its code gives every block the whole list. We kept it because it's what the library and its tutorials run, and the pilot that chose the step count used it. That's 3.16 million weights in total. The paper's 2-layer blocks are an untested difference.
   - Humidity and pressure as past-only inputs, because they helped in M5. The paper used each series' own history only.
   - No calendar, because of what it did in M5.
   - 168 hours of input instead of 5 × horizon (120), so NHITS sees the same week as the MLP. 336 is tried later.
@@ -336,3 +337,45 @@ Under a random split, the validation score would be measured on hours the model 
   - No forecast reads the hours it predicts.
   - Day-by-day validation forecasts equal one-at-a-time `Forecaster` calls.
 - **One small difference from the MLP:** the library's validation loss uses every hourly origin in the year. Our validation scores, like the MLP's, use the 365 midnight origins, computed with `forecast_days`.
+
+**NHITS results: global scaling, one week of input, and a tie with the MLP** (`notebooks/08_nhits.ipynb`; 5,000 steps, three folds, three seeds).
+
+| Mean validation MAE | 2022-23 | 2023-24 | 2024-25 | 3-fold mean |
+|---|---|---|---|---|
+| NHITS, global scaling, 168 h | 1.223 | 1.224 | 1.091 | 1.179 |
+| NHITS, per-window scaling, 168 h | 1.208 | 1.262 | 1.124 | 1.198 |
+| NHITS, global scaling, 336 h | 1.242 | 1.315 | 1.110 | 1.223 |
+| MLP 64×2 (notebook 07) | 1.197 | 1.231 | 1.095 | 1.174 |
+| Linear (notebook 07) | 1.234 | 1.329 | 1.207 | 1.257 |
+
+- **5,000 steps, not the paper's 1,000.** The pilot (fold 3, seed 0) was at 1.168 after 1,000 steps and about 1.08 to 1.09 from 3,500 on.
+- **Global scaling.** Per-window was worse on average by 0.019, so it didn't reach the 0.02 it needed, and it was worse in two of the three years. The warming trend is small next to the swings within one week, and the input week's level carries the season, which per-window scaling removes. That last part is a likely reason, not a tested one.
+- **168 hours of input.** 336 was worse in all three years (by 0.043 on average) and less stable across seeds.
+- **NHITS ties MLP 64×2** (1.179 against 1.174). Under the 0.02 rule the simpler model wins, so the MLP stays the network to beat: 38,040 weights against 3.16 million, and 1.5 to 4.5 minutes per run on the CPU against 6 to 9.
+
+**MLP size: 64×2 stays** (`notebooks/09_bigger_mlp.ipynb`; all years, set B, three folds, three seeds).
+
+| Mean validation MAE | 2022-23 | 2023-24 | 2024-25 | 3-fold mean | Kept epoch |
+|---|---|---|---|---|---|
+| 64×2 (38,040 weights) | 1.197 | 1.231 | 1.095 | 1.174 | 7–34 |
+| 128×2 (84,248) | 1.204 | 1.270 | 1.121 | 1.198 | 4–11 |
+| 256×2 (201,240) | 1.228 | 1.295 | 1.134 | 1.219 | 2–5 |
+
+- Bigger was worse in every year, so the size question is settled the same way as in notebook 06, now with 45 years.
+- Bigger networks memorise within a few epochs. By the last epoch run, 256×2's training loss was 0.026 against 0.047 on validation; 64×2's was 0.036 against 0.039.
+- The 64×2 rerun matched notebook 07 to three decimals, so training is repeatable with the same seed.
+- Not tried: dropout or weight decay, which might let a bigger network help. Listed as a next step.
+
+**Longer horizons: the 24-hour target stays, and each horizon gets its own training** (`notebooks/10_horizons.ipynb`; linear to 168 hours, MLP 64×2 to 72 hours, same origins for every model).
+
+| Mean validation MAE by day ahead | 1 | 2 | 3 | 5 | 7 |
+|---|---|---|---|---|---|
+| Linear | 1.257 | 1.848 | 2.151 | 2.475 | 2.655 |
+| MLP 64×2, trained to 72 h | 1.236 | 1.735 | 2.030 | | |
+| Yesterday repeated | 1.641 | 2.178 | 2.511 | 2.854 | 3.011 |
+| Climatology (30 years, 61-day window) | 2.751 | 2.750 | 2.751 | 2.746 | 2.754 |
+
+- **Climatology reference:** the mean for each date and hour over the last 30 training years, smoothed over ±30 days with linearly falling weights. This follows WeatherBench 2's climatology (Rasp et al. 2024). Skill is 1 − MAE / MAE(climatology).
+- The linear model's skill falls from 0.54 on day 1 to 0.22 on day 3 and 0.04 on day 7. Yesterday repeated is worse than climatology from day 5. One location's past says little about weather several days out.
+- The MLP beats the linear model on days 2 and 3 by 0.11 to 0.12.
+- Training the MLP to 72 hours made its first day worse: 1.236, against 1.174 when trained to 24 hours. Most of the loss is in the first hours (0.54 °C one hour ahead, against 0.18 for the linear model). A likely reason, not tested: the much larger day-3 squared errors dominate the shared layers' training. So a 24-hour forecast keeps its own 24-hour model.
