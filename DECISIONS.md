@@ -320,3 +320,19 @@ Under a random split, the validation score would be measured on hours the model 
 - The folds differ in difficulty (2023-24 is about 0.1 harder) by more than the settings differ, which is why settings are compared within each fold.
 - Older, cooler years add only a small cold drift to the linear model (bias −0.012 to −0.034). The MLP's bias is dominated by seed noise.
 - Using all the years matches how the ERA5-trained weather models are trained: GraphCast and FourCastNet both start in 1979. One MLP run now takes 2 to 4 minutes on the CPU.
+
+**NHITS setup** (`src/trento_forecast/nhits.py`, neuralforecast 3.4.0 as the optional extra `nhits`).
+
+- **Optional extra, not a core dependency:** neuralforecast pulls in about 960 MB (Lightning, ray, optuna). The rest of the project, the Docker image and CI don't need it. The tests for it skip themselves when it isn't installed.
+- **Paper settings, kept as they are** (Challu et al., AAAI 2023, section 4 and table A3): 3 stacks of one block, two hidden layers of 512, max pooling, linear interpolation, Adam at 0.001 halved three times, MAE loss, 256 windows per step, a fixed number of steps. The paper also searched pooling sizes and downsampling ratios (20 tries); we don't have the time, so we use the library's defaults for those.
+- **Changes from the paper, and why:**
+  - Humidity and pressure as past-only inputs, because they helped in M5. The paper used each series' own history only.
+  - No calendar, because of what it did in M5.
+  - 168 hours of input instead of 5 × horizon (120), so NHITS sees the same week as the MLP. 336 is tried later.
+- **Two kinds of scaling to compare:** one mean and spread per column from the training years (as in the paper and our InputSpec), or each window scaled by its own input hours (RevIN, Kim et al. 2022; neuralforecast's `scaler_type="standard"`). The second is meant for series whose level drifts, and ours warmed 0.65 °C per decade.
+- **No early stopping:** the paper doesn't use it for NHITS, and the library's early stopping halts training but keeps the last weights, not the best. The number of steps is chosen from a pilot loss curve on fold 3 instead.
+- **Same rules as our own pipeline, checked by tests:**
+  - Training windows end before the validation year: changing the validation hours leaves the trained weights identical.
+  - No forecast reads the hours it predicts.
+  - Day-by-day validation forecasts equal one-at-a-time `Forecaster` calls.
+- **One small difference from the MLP:** the library's validation loss uses every hourly origin in the year. Our validation scores, like the MLP's, use the 365 midnight origins, computed with `forecast_days`.
