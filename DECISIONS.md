@@ -379,3 +379,18 @@ Under a random split, the validation score would be measured on hours the model 
 - The linear model's skill falls from 0.54 on day 1 to 0.22 on day 3 and 0.04 on day 7. Yesterday repeated is worse than climatology from day 5. One location's past says little about weather several days out.
 - The MLP beats the linear model on days 2 and 3 by 0.11 to 0.12.
 - Training the MLP to 72 hours made its first day worse: 1.236, against 1.174 when trained to 24 hours. Most of the loss is in the first hours (0.54 °C one hour ahead, against 0.18 for the linear model). A likely reason, not tested: the much larger day-3 squared errors dominate the shared layers' training. So a 24-hour forecast keeps its own 24-hour model.
+
+**NHITS at 72 hours: ties the MLP once trained for the right length** (`notebooks/11_nhits_72h.ipynb`; same origins as notebook 10, global scaling, 168 hours of input, three seeds).
+
+| Mean validation MAE | Day 1 | Day 2 | Day 3 | All 72 h |
+|---|---|---|---|---|
+| Linear | 1.257 | 1.848 | 2.151 | 1.752 |
+| MLP 64×2, trained to 72 h | 1.236 | 1.735 | 2.030 | 1.667 |
+| NHITS, 5,000 steps | 1.222 | 1.895 | 2.257 | 1.791 |
+| NHITS, 2,000 steps | 1.176 | 1.750 | 2.071 | 1.666 |
+
+- **5,000 steps overtrained at 72 hours.** Every run's validation score was best between steps 1,700 and 2,700 (the library's score, every hourly origin: 1.648 at the best step against 1.781 at step 5,000). The 5,000 came from the 24-hour pilot, which was best at step 3,800.
+- **The 2,000-step rerun was read off those curves.** That uses the validation year to pick the step count, the same advantage early stopping gives the MLP, so both scores are slightly optimistic in the same way.
+- **Over 72 hours it's a tie** (1.666 against 1.667, and within 0.013 in each year). NHITS is better on day 1 by 0.06 (0.21 against 0.54 one hour ahead). The MLP is better on day 3 by 0.04.
+- **NHITS kept its day-1 accuracy at the longer horizon** (1.176, against 1.179 for its 24-hour version). The MLP lost 0.06. Likely reasons, not tested: NHITS starts each forecast from the last observed value, and it trains on absolute rather than squared errors.
+- **No change to the 24-hour pick.** NHITS and the MLP tie there, and the MLP is simpler. Combining them for a multi-day forecast (NHITS early, the MLP later) is a next step.
