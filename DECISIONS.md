@@ -278,3 +278,23 @@ Under a random split, the validation score would be measured on hours the model 
 - **Humidity and pressure hold up:** 0.043 better on test, 0.032 on validation, no added bias.
 - **The calendar doesn't:** 0.047 better on validation, 0.001 on test, and it adds a cold bias (worst in summer). In linear C the day-of-year pair adds a yearly wave of about ±1.6 °C at 13:00. That mixes a stable pattern (summer afternoons warm more) with "the usual temperature for this date" in 2016 to 2024. The test summer was 1.6 to 2.4 °C warmer than those summers; the validation year was only 0.37 °C warmer than the training years overall, too little to show it. We named this risk before the runs, and reporting bias for every setting is what caught it.
 - **We keep the pick and its number (1.180)**: switching to B now would be choosing on the test year. For the next model: drop the calendar or make it relative to recent temperatures (scale each window by its own recent level), and validate on several years, not one.
+
+**Learning curve: more data would help the networks, not the linear model** (`notebooks/06_more_data.ipynb`; set B inputs, no calendar, validation year only).
+
+| Validation MAE | 2 years | 4 years | 8 years |
+|---|---|---|---|
+| Linear, least squares | 1.244 | 1.217 | 1.210 |
+| MLP 64×2 (3 seeds) | 1.442 | 1.290 | 1.225 |
+| MLP 256×2 (3 seeds) | 1.474 | 1.324 | 1.255 |
+
+- Trained on the most recent 2, 4 and all 8 training years, each with its own scalers. No calendar, because it learns a level from whichever years are included.
+- **Linear has nearly flattened** (+0.007 from 4 to 8 years). **The MLPs are still improving** (+0.065 and +0.069), and MLP 64×2's gap to linear shrinks from 0.198 to 0.073 to 0.015. At 2 years the MLP memorises (validation loss 0.064 against 0.045 in training); at 8 years the two are equal.
+- The bigger MLP doesn't gain more from extra data in this range (about 0.03 behind 64×2 throughout).
+- Going further back means cooler years, which is another reason to keep inputs free of absolute levels.
+
+**Longer history: from 1979-11-01, in its own file** (`data/raw/trento_hourly_utc_1979.csv`, `scripts/download_data.py --start 1979-11-01 --out ...`).
+
+- **Why 1979:** the source we use (`era5_seamless`) goes back to 1950, but 1979 is when ERA5 starts taking in satellite observations. ECMWF reports that ERA5's quality over Europe holds up reasonably well before then, but it's lower and less even, so starting at 1979 keeps every year the same kind of data. If older years hurt, we couldn't tell whether it was the climate or the data. Starting in November keeps every year running November to October, like the splits.
+- **A separate file:** the split trains on everything before the validation year, so replacing `trento_hourly_utc.csv` would quietly change the results of notebooks 03 to 05.
+- **Checks:** 412,008 hours, none missing or duplicated, no empty values. The overlapping 87,648 hours (2016-11 to 2026-10) are identical to the current file in all three columns, so the validation and test years haven't changed.
+- **The climate drifts a lot over this period.** The yearly mean (November to October) rose from about 11.9 °C in the 1980s to 14.6 °C in the 2020s, a trend of 0.65 °C per decade over 1980 to 2024. That's at the high end of published estimates for the Alps (Copernicus gives 0.5 to 1 °C per decade for parts of central Europe including the Alps). The first training year is 4.4 °C cooler than the test year. Any input that carries an absolute level (the calendar, or one scaler fitted on all years) will learn an average of that drift.

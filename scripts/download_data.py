@@ -1,13 +1,16 @@
-"""Download ten years of hourly weather for Trento from the Open-Meteo archive API.
+"""Download hourly weather for Trento from the Open-Meteo archive API.
 
-Saves data/raw/trento_hourly_utc.csv and prints checks for missing hours,
-duplicated hours and empty values. The file is saved exactly as received:
+Saves a CSV (data/raw/trento_hourly_utc.csv by default) and prints checks for
+missing hours, duplicated hours and empty values. The file is saved exactly as received:
 any cleaning happens later, in code we can see, so the raw file is always
 a faithful copy of the source.
 
 Run from the project root:  uv run python scripts/download_data.py
+The long history used from notebook 06 on:
+    uv run python scripts/download_data.py --start 1979-11-01 --out data/raw/trento_hourly_utc_1979.csv
 """
 
+import argparse
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +29,11 @@ LONGITUDE = 11.12
 # Ten years, so train, validation and test can each be at least a full year
 # (train 8, validation 1, test 1). The start was moved back from 2023-11-01 in
 # stage 2; the end stays put so the test year doesn't change.
+#
+# --start overrides the start for the long history (from 1979, the first year
+# with satellite observations in ERA5; see DECISIONS.md). It goes to a separate
+# file: the split trains on everything before the validation year, so swapping
+# the default file would quietly change the results of notebooks 03 to 05.
 START_DATE = "2016-11-01"
 END_DATE = "2026-10-31"
 
@@ -43,11 +51,11 @@ MODEL = "era5_seamless"
 OUT_PATH = Path("data/raw/trento_hourly_utc.csv")
 
 
-def download() -> pd.DataFrame:
+def download(start_date: str) -> pd.DataFrame:
     params = {
         "latitude": LATITUDE,
         "longitude": LONGITUDE,
-        "start_date": START_DATE,
+        "start_date": start_date,
         "end_date": END_DATE,
         "hourly": ",".join(VARIABLES),
         # UTC has no daylight-saving changes, so every day has exactly 24 hours
@@ -55,7 +63,9 @@ def download() -> pd.DataFrame:
         "timezone": "GMT",
         "models": MODEL,
     }
-    response = requests.get(API_URL, params=params, timeout=120)
+    # 47 years comes back as one large JSON reply, so allow more time than
+    # the 10-year download needed.
+    response = requests.get(API_URL, params=params, timeout=600)
     response.raise_for_status()
     payload = response.json()
 
@@ -71,9 +81,9 @@ def download() -> pd.DataFrame:
     return df
 
 
-def check(df: pd.DataFrame) -> None:
+def check(df: pd.DataFrame, start_date: str) -> None:
     expected = pd.date_range(
-        start=pd.Timestamp(START_DATE, tz="UTC"),
+        start=pd.Timestamp(start_date, tz="UTC"),
         end=pd.Timestamp(END_DATE, tz="UTC") + pd.Timedelta(hours=23),
         freq="h",
     )
@@ -98,11 +108,16 @@ def check(df: pd.DataFrame) -> None:
 
 
 def main() -> None:
-    df = download()
-    check(df)
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(OUT_PATH, index=False)
-    print(f"\nSaved {OUT_PATH}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--start", default=START_DATE)
+    parser.add_argument("--out", type=Path, default=OUT_PATH)
+    args = parser.parse_args()
+
+    df = download(args.start)
+    check(df, args.start)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(args.out, index=False)
+    print(f"\nSaved {args.out}")
 
 
 if __name__ == "__main__":
