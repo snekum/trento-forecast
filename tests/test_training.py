@@ -138,3 +138,14 @@ def test_stage_2_checkpoints_still_load_as_temperature_only(tmp_path):
     assert spec.n_inputs == 168 and until == UNTIL
     X = np.random.default_rng(0).normal(size=(3, 168))
     np.testing.assert_array_equal(predict_scaled(loaded, X), predict_scaled(model, X))
+
+
+def test_checkpoint_with_numpy_numbers_still_loads_safely(tmp_path):
+    # A score computed with numpy (np.float64) must not end up in the file as
+    # a numpy object: weights_only=True refuses anything but plain data.
+    model = LinearNet(n_inputs=IN, horizon=OUT)
+    history = History(val_mae=[np.float64(1.163)], best_epoch=np.int64(0))
+    save_checkpoint(tmp_path / "m.pt", model, InputSpec.temperature_only(SCALER, input_len=IN), UNTIL,
+                    TrainConfig(), history)
+    _, _, _, ckpt = load_checkpoint(tmp_path / "m.pt")
+    assert type(ckpt["best_val_mae"]) is float and ckpt["best_val_mae"] == 1.163

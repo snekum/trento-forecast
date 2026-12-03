@@ -62,8 +62,10 @@ def save_checkpoint(
         "inputs": spec.to_dict(),
         "data_until": pd.Timestamp(data_until).isoformat(),
         "train_config": asdict(config),
-        "best_epoch": history.best_epoch,
-        "best_val_mae": min(history.val_mae),
+        # Plain int and float: a numpy number here would make the file refuse
+        # to load with weights_only=True, which only accepts plain data.
+        "best_epoch": int(history.best_epoch),
+        "best_val_mae": float(min(history.val_mae)),
     }, path)
 
 

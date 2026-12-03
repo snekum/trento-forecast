@@ -215,3 +215,66 @@ Under a random split, the validation score would be measured on hours the model 
 - **Tests, now with three columns and the calendar:** the forecaster and the training path give the same forecast for origins at midnight, at 07:00 and on the last full day; changing humidity or pressure inside the last week changes the forecast, and changing them before it doesn't; a missing column or a missing humidity value is refused; a set C model survives saving and loading; it runs in the evaluator.
 - **Broken on purpose:** shifting the forecaster's week back one hour made 4 tests fail. Turning forecasts back into °C with the humidity scaler instead of temperature's made 2 fail.
 - **Stage 2 results unchanged:** `models/linear.pt` and `models/mlp.pt` still score test MAE 1.230 and 1.202.
+
+**M5 experiment rules, set before any run** (`notebooks/05_inputs.ipynb`).
+- **Three seeds for every MLP setting, compared by their average.** With set A, MLP 64×2 scored 1.191, 1.214 and 1.213 on validation for seeds 0, 1 and 2: the seed alone moved it by 0.023, more than our 0.02 threshold. Seed 0 was also the lucky one, so set A's bar is its seed average, not 1.191. The same seed doesn't pair runs across networks of different sizes either, since their starting weights differ.
+- **Order:** MLP 64×2 and the linear model on sets A (temperature), B (+ humidity, pressure) and C (B + calendar). Pick the best set by seed average. Then try widths 32 and 128 (depth 2) on it, one step further if an end of the range wins, and 32×2 on set A so A isn't stuck with a size that might not suit it. Then the test year, once, for the final pick next to set A.
+- **To count, a change must beat the current best by more than about 0.02 validation MAE (seed averages); ties go to the simpler choice.**
+- **The linear model also gets its exact least-squares answer** for each set, so comparing sets isn't confused with where gradient descent happened to stop. Set C's inputs are a little more near-duplicate than A's (condition number 726 against 511; pressure's hour-to-hour correlation is 0.998).
+- **Bias is reported for every setting.** Day of year lets a model learn a fixed level for each date, as climatology did, and climatology ran 1.13 °C cold on the test year. The validation year (14.58 °C) is only 0.37 °C warmer than the training years (14.21), so validation can't fully reveal this; the test year (15.39) can.
+
+**Known limitation: ERA5's last input hours have seen observations from after the origin.** ERA5 fits its weather model to observations over 12-hour windows, 09–21 UTC and 21–09 UTC. Our last three input hours (21:00–23:00) fall in a window that uses observations up to 09:00 on the forecast day. Every model since stage 1 gets this, baselines included, so all test scores are somewhat better than live use would give. Pressure may gain more from it than temperature. A possible check, not done yet: end the inputs at 20:00 UTC (the last hour of the earlier window) and see whether the new inputs' gain shrinks.
+
+**M5 on the validation year: the new inputs help the linear model, not the MLP** (`notebooks/05_inputs.ipynb`, parts 1 and 2).
+
+| Validation MAE | A: temperature | B: + humidity, pressure | C: B + calendar |
+|---|---|---|---|
+| Linear, least squares | 1.242 | 1.210 | **1.163** |
+| Linear, gradient descent (seed 0) | 1.249 | 1.237 | 1.193 |
+| MLP 64×2, mean of 3 seeds (range) | 1.206 (1.191–1.214) | 1.225 (1.224–1.227) | 1.202 (1.183–1.227) |
+
+- **Linear least squares improves with every set.** Humidity and pressure take 0.032 off, the calendar another 0.047. The afternoon (11:00 to 15:00 UTC) falls from 1.638 to 1.506. Bias stays within ±0.013 °C.
+- **The MLP gains in the afternoon and loses the early hours.** On B and C its afternoon error drops by about 0.08 to 0.09, but its 00:00 error rises from 0.29 to 0.54 (linear C: 0.165). Its best epochs fall from 18–45 to 5–16. At the best epoch, training and validation loss are close (0.039 and 0.040 for C), so this isn't memorising. Copying the last hour is learned slowly, and early stopping ends training first. Gradient descent on the linear model shows the same thing: it stops 0.03 short of the exact answer, with 0.24 at 00:00.
+- **Set A reproduces notebook 04 exactly** (1.191, 1.214, 1.213 for seeds 0, 1, 2), which checks the new input code on real data.
+
+**Follow-ups aimed at the early hours (set C):**
+
+| Validation MAE | Mean (range) | 00:00 | 11:00–15:00 |
+|---|---|---|---|
+| Linear, least squares | 1.163 | 0.165 | 1.506 |
+| MLP 64×2, learning rate 0.0003 | 1.183 (1.178–1.189) | 0.483 | 1.436 |
+| MLP 64×2, learning rate 0.003 | 1.230 (1.229–1.231) | 0.513 | 1.503 |
+| Stagewise: linear C frozen, MLP 64×2 on its mistakes | 1.151 (1.145–1.153) | 0.191 | 1.474 |
+
+- **The learning rate (0.001, Adam's default, never tuned) isn't the missing piece.** On the linear model, 0.003 and 0.01 didn't get gradient descent to the exact answer (1.203 and 1.398). For the MLP, 0.0003 trained longer and helped by 0.019, just under the 0.02 bar, so set A wasn't rerun at it; it still lost the early hours.
+- **Stagewise** trains in two stages: linear C solved exactly and frozen, then an MLP trained on what it gets wrong (actual minus linear forecast); the forecast is the sum. The linear part keeps the early hours, and the MLP trims the afternoon. Unlike the joint skip connection in notebook 04, the linear part is finished before the MLP starts, so the MLP can't take over the copying and nothing disturbs the linear part. All three seeds beat linear C, but by 0.012 on average, under 0.02, and the correction peaked after 1 to 3 epochs: little pattern is left in linear C's mistakes.
+- **Pick, by the rule set before the runs: linear C, least squares.** No network beat it by more than 0.02, and it's the simplest model (12,216 weights, one exact answer, no seed). Stagewise is scored on the test year as the runner-up, without changing the pick.
+
+**Checkpoints store plain numbers only.** Saving linear C failed to reload: its validation score was a numpy number, and `torch.load(weights_only=True)` refuses anything but plain data. `save_checkpoint` now converts the score and epoch to plain `float` and `int`, and a test covers it.
+
+**M5 on the test year: linear C is the new bar, MAE 1.180** (`notebooks/05_inputs.ipynb`, part 3; saved as `models/linear_c.pt`).
+
+| Test year | MAE | RMSE | Bias |
+|---|---|---|---|
+| Shifted seasonal naive | 1.338 | 1.866 | +0.004 |
+| Linear A, least squares | 1.224 | 1.706 | −0.019 |
+| MLP 64×2 on set A, old bar (3 seeds) | 1.211 (1.202–1.227) | 1.672 | +0.024 |
+| **Linear C, least squares** | **1.180** | **1.615** | −0.181 |
+| Stagewise C, runner-up (3 seeds) | 1.176 (1.147–1.205) | 1.615 | −0.135 |
+
+- **0.031 below the MLP's average and 12% below shifted seasonal naive**, better on 57% of days. Better at 00:00 and in the afternoon, and in spring, summer and autumn; worse in winter (1.243 against 1.149). On the 37 days with the biggest day-to-day change, 2.047 against 2.148.
+- **Stagewise's validation lead didn't hold** (seeds 1.147 to 1.205 around linear C's 1.180), so keeping the pick fixed was right.
+- **The improvement came from inputs, not from a bigger network.** Linear least squares went from 1.224 (temperature only) to 1.180, and no network we tried beat the plain linear model on these inputs.
+
+**The calendar's gain belonged to the validation year.** Diagnostic after the pick, on linear least squares:
+
+| | Validation MAE | Test MAE | Test bias | Summer bias |
+|---|---|---|---|---|
+| A: temperature | 1.242 | 1.224 | −0.019 | −0.148 |
+| B: + humidity, pressure | 1.210 | 1.181 | −0.031 | −0.173 |
+| C: B + calendar | 1.163 | 1.180 | −0.181 | −0.385 |
+| A + calendar | 1.199 | 1.220 | −0.148 | −0.344 |
+
+- **Humidity and pressure hold up:** 0.043 better on test, 0.032 on validation, no added bias.
+- **The calendar doesn't:** 0.047 better on validation, 0.001 on test, and it adds a cold bias (worst in summer). In linear C the day-of-year pair adds a yearly wave of about ±1.6 °C at 13:00. That mixes a stable pattern (summer afternoons warm more) with "the usual temperature for this date" in 2016 to 2024. The test summer was 1.6 to 2.4 °C warmer than those summers; the validation year was only 0.37 °C warmer than the training years overall, too little to show it. We named this risk before the runs, and reporting bias for every setting is what caught it.
+- **We keep the pick and its number (1.180)**: switching to B now would be choosing on the test year. For the next model: drop the calendar or make it relative to recent temperatures (scale each window by its own recent level), and validate on several years, not one.
