@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trento_forecast.windows import make_windows, time_split
+from trento_forecast.windows import make_windows, time_split, yearly_folds
 
 
 def hourly_index(days: int, start: str = "2024-01-01") -> pd.DatetimeIndex:
@@ -139,3 +139,57 @@ def test_split_refuses_gaps_and_wrong_order():
         time_split(index.delete(300), index[20 * 24], index[30 * 24])
     with pytest.raises(ValueError, match="before"):
         time_split(index, index[30 * 24], index[20 * 24])
+
+
+# --- yearly_folds -----------------------------------------------------------
+
+def years_of_hours() -> tuple[pd.DatetimeIndex, pd.Timestamp]:
+    # Four Nov-Oct years plus a test year, crossing the 2024 leap day.
+    index = pd.date_range("2020-11-01", "2025-10-31 23:00", freq="h", tz="UTC", name="time")
+    return index, pd.Timestamp("2024-11-01", tz="UTC")
+
+
+def test_folds_are_consecutive_years_just_before_the_test_year():
+    index, test_start = years_of_hours()
+    folds = yearly_folds(index, test_start, n_folds=3)
+
+    starts = [f.val_start for f in folds]
+    assert starts == [pd.Timestamp(f"{y}-11-01", tz="UTC") for y in (2021, 2022, 2023)]
+    for earlier, later in zip(folds, folds[1:]):
+        assert earlier.val_end == later.val_start
+    assert folds[-1].val_end == test_start
+
+
+def test_each_fold_trains_only_on_the_past_and_validates_inside_its_year():
+    index, test_start = years_of_hours()
+    for fold in yearly_folds(index, test_start, n_folds=3):
+        assert index[fold.split.train + 23].max() < fold.val_start
+        val_origins = index[fold.split.val]
+        assert val_origins.min() == fold.val_start
+        assert index[fold.split.val + 23].max() < fold.val_end
+        # one midnight per day: 365 days, or 366 for the year with 29 Feb 2024
+        assert len(val_origins) == (fold.val_end - fold.val_start).days
+
+
+def test_training_grows_by_a_year_per_fold():
+    index, test_start = years_of_hours()
+    folds = yearly_folds(index, test_start, n_folds=3)
+    for earlier, later in zip(folds, folds[1:]):
+        added = len(later.split.train) - len(earlier.split.train)
+        assert added == (later.val_start - earlier.val_start) / pd.Timedelta(hours=1)
+
+
+def test_last_fold_is_the_usual_split():
+    index, test_start = years_of_hours()
+    last = yearly_folds(index, test_start, n_folds=3)[-1]
+    usual = time_split(index, test_start - pd.DateOffset(years=1), test_start)
+    np.testing.assert_array_equal(last.split.train, usual.train)
+    np.testing.assert_array_equal(last.split.val, usual.val)
+
+
+def test_folds_refuse_a_nonsense_count_or_too_little_history():
+    index, test_start = years_of_hours()
+    with pytest.raises(ValueError, match="at least 1"):
+        yearly_folds(index, test_start, n_folds=0)
+    with pytest.raises(ValueError, match="empty split"):
+        yearly_folds(index, test_start, n_folds=4)  # fold 1 would have no training year

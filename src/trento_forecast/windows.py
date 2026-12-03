@@ -123,3 +123,43 @@ def time_split(
     if not train.any() or not val.any():
         raise ValueError(f"empty split: {train.sum()} training and {val.sum()} validation origins")
     return Split(train=pos[train], val=pos[val])
+
+
+@dataclass
+class Fold:
+    val_start: pd.Timestamp
+    val_end: pd.Timestamp  # first hour after this fold's validation year
+    split: Split
+
+
+def yearly_folds(
+    index: pd.DatetimeIndex,
+    test_start: pd.Timestamp,
+    n_folds: int = 3,
+    input_len: int = INPUT_LEN,
+    horizon: int = HORIZON,
+) -> list[Fold]:
+    """Rolling-origin validation over the last `n_folds` years before the
+    test year, oldest first.
+
+    Fold k validates on one year and trains on everything before it, so the
+    cut-off between training and validation moves forward a year at a time.
+    This is the standard way to check a forecasting choice on more than one
+    period without ever training on the future. The last fold is exactly
+    time_split(index, test_start - 1 year, test_start), our usual setup, so
+    its model is the one that goes on to the test year.
+
+    Hours after a fold's validation year are simply unused by that fold.
+    (Not to be confused with rolling_origin_evaluate in evaluation.py, which
+    moves the forecast start across one period with a fixed model.)
+    """
+    if n_folds < 1:
+        raise ValueError(f"n_folds must be at least 1, got {n_folds}")
+    folds = []
+    for k in range(n_folds, 0, -1):
+        # Calendar years rather than 8,760 hours, so every fold starts on the
+        # same date (1 November) even across leap years.
+        val_start = test_start - pd.DateOffset(years=k)
+        val_end = val_start + pd.DateOffset(years=1)
+        folds.append(Fold(val_start, val_end, time_split(index, val_start, val_end, input_len, horizon)))
+    return folds
