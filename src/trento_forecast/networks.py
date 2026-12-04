@@ -53,18 +53,33 @@ class MLP(nn.Module):
     ReLU rather than sigmoid or tanh because those flatten out for large
     inputs and then pass almost no gradient back, so learning stalls. Width
     and depth are hyperparameters, chosen on the validation year.
+
+    dropout (Srivastava et al., JMLR 2014): while training, each hidden
+    unit's output is set to zero at random with this probability, and the
+    survivors are scaled up so the average stays the same. A network that
+    can't count on any one unit being there has a harder time memorising
+    single training windows. It's switched off when predicting (model.eval()).
     """
 
     def __init__(self, n_inputs: int = INPUT_LEN, hidden: int = 256, n_hidden: int = 2,
-                 horizon: int = HORIZON):
+                 horizon: int = HORIZON, dropout: float = 0.0):
         super().__init__()
         if n_hidden < 1:
             raise ValueError("an MLP needs at least one hidden layer; use LinearNet for none")
-        self.config = {"n_inputs": n_inputs, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon}
+        if not 0.0 <= dropout < 1.0:
+            raise ValueError(f"dropout is a probability below 1, got {dropout}")
+        self.config = {"n_inputs": n_inputs, "hidden": hidden, "n_hidden": n_hidden, "horizon": horizon,
+                       "dropout": dropout}
         layers: list[nn.Module] = []
         width_in = n_inputs
         for _ in range(n_hidden):
             layers += [nn.Linear(width_in, hidden), nn.ReLU()]
+            # Added only when asked for, so an MLP without dropout has exactly
+            # the layers it had before: same weight names in old checkpoints,
+            # and the same random numbers drawn, so earlier runs reproduce.
+            # After the ReLU, on the hidden unit's output, as in the paper.
+            if dropout > 0:
+                layers.append(nn.Dropout(dropout))
             width_in = hidden
         layers.append(nn.Linear(width_in, horizon))  # no ReLU on the output: temperatures can be negative
         self.net = nn.Sequential(*layers)

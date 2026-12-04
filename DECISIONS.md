@@ -83,7 +83,7 @@ Open-Meteo's local-time option goes wrong in a different way. When asked for `ti
 
 ## Neural models (stage 2)
 
-**PyTorch, CPU build only.** The first models are small (the linear model has 4,056 weights) and train on about 70,000 examples, so a GPU wouldn't save meaningful time. The CPU build is also what CI will install later, and it needs no special package index. Trained checkpoints go in `models/` and stay out of git, because the notebook rebuilds them from a fixed seed.
+**PyTorch, CPU build only.** The first models are small (the linear model has 4,056 weights) and train on about 70,000 examples, so a GPU wouldn't save meaningful time. The CPU build is also what CI will install later. (On Windows it needs no special package index. On Linux it does; see "Running it elsewhere".) Trained checkpoints go in `models/` and stay out of git, because the notebook rebuilds them from a fixed seed.
 
 **Training examples come from a sliding window: one week in, one day out.** For an origin at hour p, the input is the 168 hours before it and the answer is the 24 hours from p onward. This is the same "everything strictly before the origin" rule the evaluator uses, so a model sees the same kind of input in training as in the test (`src/trento_forecast/windows.py`).
 
@@ -394,3 +394,87 @@ Under a random split, the validation score would be measured on hours the model 
 - **Over 72 hours it's a tie** (1.666 against 1.667, and within 0.013 in each year). NHITS is better on day 1 by 0.06 (0.21 against 0.54 one hour ahead). The MLP is better on day 3 by 0.04.
 - **NHITS kept its day-1 accuracy at the longer horizon** (1.176, against 1.179 for its 24-hour version). The MLP lost 0.06. Likely reasons, not tested: NHITS starts each forecast from the last observed value, and it trains on absolute rather than squared errors.
 - **No change to the 24-hour pick.** NHITS and the MLP tie there, and the MLP is simpler. Combining them for a multi-day forecast (NHITS early, the MLP later) is a next step.
+
+### Is a gap real? A significance test, and averaging forecasts (notebook 12)
+
+Until now a gap under 0.02 was called a tie. That threshold came from seed noise: the same model's score moved by 0.023 between seeds. But nothing measured the other source of noise, which days happened to fall in the validation years. Notebooks 08 and 09 had only kept averages, so MLP 64×2 and NHITS were retrained at 24 hours, with the same code and seeds, and this time every day's forecast was saved. All 18 runs reproduced the earlier scores to four decimals.
+
+**The test: a paired block bootstrap over forecast days.**
+- For each day, take one model's error (mean over 24 hours and over seeds) minus the other's. Both models forecast the same days, so weather that hurts both cancels out.
+- Redraw the days within each validation year in 7-day blocks, 10,000 times, and average the three years. That gives 10,000 "other possible validation periods".
+- A gap is real if the middle 95% of the redrawn gaps excludes zero. A change is worth making only if it's also at least 0.02, the old rule, now used as "worth the extra complexity".
+- This follows recent weather-ML papers that compare models on WeatherBench 2 (7-day blocks, 10,000 resamples). The Diebold–Mariano test, the econometrics standard, is a cross-check, with Newey–West errors over 7 days. Both are fixed in the notebook before the results.
+
+| Comparison (3-year mean) | Gap (°C) | 95% interval | Real? |
+|---|---|---|---|
+| NHITS − MLP 64×2 | +0.005 | −0.013 to +0.025 | no (DM p = 0.59) |
+| Linear − MLP 64×2 | +0.083 | +0.056 to +0.109 | yes |
+| Two MLPs averaged − MLP 64×2 | −0.030 | −0.032 to −0.027 | yes, and over 0.02 |
+| MLP + NHITS averaged − MLP 64×2 | −0.036 | −0.046 to −0.026 | yes, and over 0.02 |
+| MLP + NHITS averaged − two MLPs averaged | −0.006 | −0.016 to +0.003 | no (DM p = 0.20) |
+
+- **The MLP–NHITS tie is real.** The linear row shows the test does detect a gap of that kind of size.
+- **Averaging two forecasts gains about 0.03, and nearly all of it comes from averaging, not from mixing model types.** Two runs of the same MLP averaged (seeds 0+1, 1+2, 2+0) score 1.144. MLP + NHITS (seeds paired) scores 1.138. The 0.006 between them isn't real, although the mix was ahead in 90% of the redraws and in two of the three years. Averaging works because part of each run's error is random, from its seed, and the average cancels some of it.
+- **Our tables have understated what the MLP can do.** "Mean over three seeds" scores one run at a time. Averaging the runs' forecasts is a better model, at the cost of training it more than once.
+- **NHITS and the MLP are good at different hours.** NHITS is better for roughly the first 10 hours (0.19 against 0.36 one hour ahead), the MLP from about hour 12. That's why a mix might add a little, but here it isn't measurable.
+- **The blocks made no difference.** The daily *errors* are linked from day to day, but the daily *differences* between models aren't (correlation −0.02 between neighbouring days): pairing cancels the shared weather. The interval is 0.038 wide for blocks of 1 to 14 days.
+- **Consequence, by the existing rules** (real and over 0.02; a tie goes to the simpler option): averaging MLP runs beats one MLP, and adding NHITS isn't needed. It also keeps the 960 MB NHITS extra out of the image.
+- **How many runs: two.** Checked afterwards (picked after seeing the results above, on validation only): three runs averaged score 1.134, against 1.144 for two. Each run helps less than the one before (0.030, then 0.010). The 0.010 is real (−0.011 to −0.009) but under the 0.02 bar.
+
+### Dropout on the MLP (notebook 13)
+
+Dropout switches off a random share of the hidden units at each training step (Srivastava et al., JMLR 2014), so the network can't lean on any one unit to recall a training window. It's off when forecasting. Tried at 0.1 and 0.3 on 64×2 (our pick) and 256×2 (the one that memorised in notebook 09), three folds and three seeds as before. Rule fixed before the runs: replace plain 64×2 only if 0.02 better.
+
+| MLP | No dropout | 0.1 | 0.3 |
+|---|---|---|---|
+| 64×2 | **1.174** | 1.238 | 1.299 |
+| 256×2 | 1.219 | 1.201 | 1.210 |
+
+- **256×2 gains a little:** 0.018 at dropout 0.1, in all three years. Early stopping keeps later epochs (about 8 instead of 4), and its training loss no longer falls below the validation loss, so dropout does slow the memorising.
+- **64×2 loses in every year.** It wasn't memorising much, so dropout only took away capacity.
+- **Decision: no dropout.** The best setting is still 0.027 worse than plain 64×2. Two rates is a coarse search, but the effect is small next to averaging runs (0.03).
+
+### The test year, opened once (notebook 14)
+
+**Final pick, fixed before the run: two MLP 64×2 runs averaged (seeds 0 and 1).** Every trained model is fitted as in validation fold 3 (train 1979-11 to 2024-10, early stopping on 2024-25), and the retrained MLPs reproduce notebook 12's validation forecasts exactly. The others are scored for context, not to re-pick.
+
+| Test year, 365 forecasts | MAE (°C) | RMSE | Bias |
+|---|---|---|---|
+| **Two MLPs averaged (final pick)** | **1.085** | 1.483 | −0.03 |
+| MLP 64×2 (mean of 3 runs) | 1.116 | 1.518 | −0.02 |
+| NHITS (mean of 3 runs) | 1.124 | 1.574 | −0.03 |
+| Linear (least squares, all years) | 1.177 | 1.642 | −0.05 |
+| Shifted seasonal naive | 1.338 | 1.866 | 0.00 |
+| Seasonal naive | 1.561 | 2.111 | 0.00 |
+| Persistence | 2.654 | 3.384 | −1.40 |
+| Climatology (30 years) | 3.010 | 3.566 | −2.12 |
+
+- **0.095 better than the old bar (linear C, 1.180) and 19% better than the best baseline.** Same order as on validation.
+- **No warm-year bias in the trained models** (−0.05 to −0.02). The 30-year climatology runs 2.1 °C cold because of the warming trend, worse than the 9-year version (2.52), so it's a weak reference here and skill scores against it would flatter every model.
+- **NHITS is best for roughly the first eight hours** (0.18 one hour ahead against 0.31), the averaged MLP after that, as on validation.
+- **Not done yet:** the forecast command and Docker image still load one checkpoint (linear C by default). Serving the average means saving both MLP runs and averaging them in the command.
+
+## Running it elsewhere (ops)
+
+**A forecast command: `python -m trento_forecast.forecast --model models/linear_c.pt [--origin 2026-10-30]`.** It loads a saved model and the weather CSV and prints 24 hours as CSV. Without `--origin` it forecasts the day after the data ends, the only day whose answer isn't in the file. It reuses `NeuralForecaster`'s checks (no starts inside the model's own data, no gaps or missing values) and adds two: the start must be 00:00 UTC, the only start we've scored, and the data must reach the hour before it. Without the second check, a start past the end of the file would quietly forecast from the wrong hour. A test changes every row after the start and checks that the forecast doesn't move.
+
+**It reads a file, not live data.** The models learned from ERA5, which only arrives about 5 days late (ERA5T, the preliminary version; the final version follows 2 to 3 months later). Live inputs would have to come from Open-Meteo's forecast models, whose values differ slightly from ERA5's, so the inputs would shift. Reading the same file also means the container must reproduce the notebooks' numbers exactly, which is how the image is checked. Live inputs, and scoring deployed forecasts once ERA5 catches up, are next steps.
+
+**On Linux, torch comes from PyTorch's CPU-only index.** PyPI's Linux torch brings NVIDIA's GPU libraries: 2.45 GB of compressed downloads in the old lockfile, for a project that never uses a GPU. A source in `pyproject.toml` (the setup in uv's PyTorch guide) sends Linux to `download.pytorch.org/whl/cpu`. A platform marker leaves Windows and macOS on PyPI, which already serves CPU builds there, so the laptop keeps the exact torch wheel (same hash) that produced every result.
+
+**Docker image: code and environment inside, data and models mounted.** The layout follows uv's Docker guide and Docker's best-practice page:
+- the base image is `python:3.12.13-slim-trixie`, the same Python as the laptop, pinned by tag;
+- uv is pinned to the version that wrote the lockfile;
+- packages are installed from `uv.lock` in their own layer before the code is copied, so a code change rebuilds a 100 kB layer, not the 1.5 GB of packages;
+- `--locked` stops the build if the lockfile is stale;
+- there are no dev packages and no NHITS extra;
+- it runs as an ordinary user, not root;
+- `.dockerignore` is an allowlist (`pyproject.toml`, `uv.lock`, `src/` only), so nothing else can reach the image by accident.
+
+| Check | Result |
+|---|---|
+| Forecast from the container vs the laptop (linear C, 2026-11-01) | identical, all 24 values |
+| Image, unpacked | about 1.75 GB: packages 1.56 GB (torch 809 MB), Debian + Python 134 MB, uv 53 MB |
+| Image, compressed (what a registry upload sends) | 486 MB |
+
+The packages also include what only the notebooks use: ipykernel and its tools, matplotlib and statsmodels, roughly 300 MB in all. Moving them to a separate dependency group would shrink the image; not done yet.

@@ -77,6 +77,31 @@ def test_mlp_needs_a_hidden_layer():
         MLP(n_hidden=0)
 
 
+def test_mlp_without_dropout_keeps_its_old_layers():
+    # Same layer positions as before dropout existed, so saved weights load
+    # and a seeded run gives the same model it always did.
+    keys = list(MLP(hidden=8, n_hidden=2).state_dict())
+    assert keys == ["net.0.weight", "net.0.bias", "net.2.weight", "net.2.bias", "net.4.weight", "net.4.bias"]
+
+
+def test_dropout_adds_no_weights_and_is_off_when_predicting():
+    torch.manual_seed(0)
+    plain, dropped = MLP(hidden=64), MLP(hidden=64, dropout=0.3)
+    assert sum(p.numel() for p in plain.parameters()) == sum(p.numel() for p in dropped.parameters())
+
+    x = torch.randn(16, 168)
+    dropped.train()
+    assert not torch.equal(dropped(x), dropped(x))  # a different random subset of units each call
+    dropped.eval()
+    assert torch.equal(dropped(x), dropped(x))  # all units on, nothing random
+
+
+@pytest.mark.parametrize("p", [-0.1, 1.0])
+def test_dropout_must_be_a_probability_below_one(p):
+    with pytest.raises(ValueError, match="dropout"):
+        MLP(dropout=p)
+
+
 def test_mlp_checkpoint_round_trip(tmp_path):
     # The same save/load path the linear model uses must rebuild an MLP of
     # the right size from its name and config.
