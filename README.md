@@ -1,5 +1,7 @@
 # Trento temperature forecast
 
+[![tests](https://github.com/snekum/trento-forecast/actions/workflows/tests.yml/badge.svg)](https://github.com/snekum/trento-forecast/actions/workflows/tests.yml)
+
 Forecasting the next 24 hours of temperature in Trento, Italy, one hour at a time, from the weather of the past week. I built this to learn time series forecasting properly: how to split time-ordered data, how to score a forecast honestly, when a neural network actually beats simple rules, and how to package a model so it runs somewhere other than my laptop.
 
 Every modelling and data decision, with its reasoning and the numbers behind it, is in [DECISIONS.md](DECISIONS.md). The notebooks in [notebooks/](notebooks/) are numbered in the order the work happened.
@@ -57,7 +59,6 @@ NHITS is best for the first eight hours or so; the averaged MLP is best after th
 ## Next steps
 
 - Neighbouring grid cells as inputs (the spatio-temporal version).
-- GitHub Actions running the tests on every push.
 - Live inputs, a forecast log, and a rolling score against the baselines once ERA5 catches up.
 
 ## Running it
@@ -67,7 +68,7 @@ Needs [uv](https://docs.astral.sh/uv/). Python 3.12.
 ```bash
 uv sync                      # add --extra nhits for notebooks 08, 11, 12, 14
 uv run python scripts/download_data.py --start 1979-11-01 --out data/raw/trento_hourly_utc_1979.csv
-uv run pytest                # 101 tests
+uv run pytest                # 101 tests; GitHub Actions runs them on every push
 ```
 
 The notebooks train their own models and cache every run under `data/runs/` (not in git). A full rerun of all notebooks takes several hours on a laptop CPU.

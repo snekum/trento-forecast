@@ -1,0 +1,43 @@
+# Run the test suite on every push and every pull request into main.
+# Follows uv's GitHub Actions guide (docs.astral.sh/uv/guides/integration/github).
+name: tests
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+# The job only reads the code. Asking for nothing more means a compromised
+# step can't push, open issues or change settings with the job's token.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Third-party actions are pinned to a commit, not a tag: a tag can be
+      # moved to different code later, a commit can't. The comment says which
+      # release it is.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false  # don't leave the token in .git/config for later steps
+
+      # The same uv that wrote uv.lock and that the Docker image uses. The cache
+      # keeps downloaded packages between runs, keyed on uv.lock.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.0"
+          enable-cache: true
+
+      # Python version from .python-version, like on the laptop.
+      - run: uv python install
+
+      # --locked: fail if uv.lock is out of date with pyproject.toml, instead of
+      # quietly resolving new versions. --all-extras installs neuralforecast so
+      # the NHITS tests run here (they skip without it). On Linux torch comes
+      # from PyTorch's CPU-only index (see pyproject.toml), so no GPU libraries.
+      - run: uv sync --locked --all-extras
+
+      - run: uv run pytest -q

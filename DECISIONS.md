@@ -479,3 +479,8 @@ Dropout switches off a random share of the hidden units at each training step (S
 | Image, compressed (what a registry upload sends) | 486 MB |
 
 The packages also include what only the notebooks use: ipykernel and its tools, matplotlib and statsmodels, roughly 300 MB in all. Moving them to a separate dependency group would shrink the image; not done yet.
+
+**Tests run on GitHub Actions on every push and pull request** (`.github/workflows/tests.yml`, following uv's GitHub Actions guide).
+- **Same environment as the lockfile:** uv 0.12.0 (the version that wrote `uv.lock`), Python from `.python-version`, `uv sync --locked` so a stale lockfile fails the run instead of being quietly re-resolved. On Linux, torch comes from the CPU-only index, as in the Docker image.
+- **NHITS tests included:** `--all-extras` installs neuralforecast, so its wrapper tests run in CI; on a machine without the extra they skip.
+- **Locked down:** the job's token can only read the repo, it isn't left in the checkout, and both actions are pinned to a commit rather than a tag, because a tag can later be moved to different code.
