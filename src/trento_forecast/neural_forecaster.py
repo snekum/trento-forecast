@@ -63,3 +63,33 @@ class NeuralForecaster:
             out = self.model(z)[0].numpy()
         # Only temperature comes out, so only its scaling is undone.
         return self.spec.target_scaler.inverse(out)
+
+
+class AveragedForecaster:
+    """Several trained models, forecasting as one: the hour-by-hour mean of
+    their forecasts. Same contract as a single model, so the evaluator and
+    the forecast command treat it the same way.
+
+    Part of each training run's error comes from its random seed, and the
+    average cancels some of it: two MLP 64×2 runs averaged beat a single run
+    by 0.030 °C on validation (notebook 12), and that pair is the final pick.
+    """
+
+    def __init__(self, members: list[NeuralForecaster]):
+        if not members:
+            raise ValueError("an average needs at least one model")
+        horizons = {m.horizon for m in members}
+        if len(horizons) != 1:
+            raise ValueError(f"the models forecast different numbers of hours: {sorted(horizons)}")
+        self.members = list(members)
+        self.horizon = horizons.pop()
+        # The latest of the members' cut-offs: an origin that's fair for every
+        # member is fair for the average. Each member checks its own anyway.
+        self.data_until = max(m.data_until for m in members)
+
+    @classmethod
+    def load(cls, paths: list[str | Path]) -> "AveragedForecaster":
+        return cls([NeuralForecaster.load(p) for p in paths])
+
+    def __call__(self, history: pd.DataFrame) -> np.ndarray:
+        return np.mean([m(history) for m in self.members], axis=0)

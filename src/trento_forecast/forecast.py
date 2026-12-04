@@ -1,7 +1,12 @@
-"""Forecast 24 hours from a saved model and the weather CSV.
+"""Forecast 24 hours from saved models and the weather CSV.
 
+    python -m trento_forecast.forecast
+    python -m trento_forecast.forecast --origin 2026-10-30
     python -m trento_forecast.forecast --model models/linear_c.pt
-    python -m trento_forecast.forecast --model models/linear_c.pt --origin 2026-10-30
+
+With several models it prints their hour-by-hour average. The default is the
+final pick: two MLP 64×2 runs, models/mlp64_seed0.pt and mlp64_seed1.pt,
+averaged (notebooks 12 and 14).
 
 This is what the Docker image runs. It reads a file rather than fetching live
 data on purpose: the models learned from ERA5, and the latest days only come
@@ -20,10 +25,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from trento_forecast.interface import HORIZON, TARGET
-from trento_forecast.neural_forecaster import NeuralForecaster
+from trento_forecast.interface import HORIZON, TARGET, Forecaster
+from trento_forecast.neural_forecaster import AveragedForecaster, NeuralForecaster
 
 DEFAULT_DATA = Path("data/raw/trento_hourly_utc_1979.csv")
+# The final pick (notebook 14). A default here rather than in the Dockerfile:
+# Docker replaces all default arguments as soon as any are given, so
+# "docker run ... --origin 2026-10-30" would otherwise lose the model.
+DEFAULT_MODELS = [Path("models/mlp64_seed0.pt"), Path("models/mlp64_seed1.pt")]
 
 
 def load_weather(path: str | Path) -> pd.DataFrame:
@@ -31,7 +40,7 @@ def load_weather(path: str | Path) -> pd.DataFrame:
     return pd.read_csv(path, parse_dates=["time"], index_col="time")
 
 
-def forecast(model: NeuralForecaster, weather: pd.DataFrame, origin: pd.Timestamp | None = None) -> pd.Series:
+def forecast(model: Forecaster, weather: pd.DataFrame, origin: pd.Timestamp | None = None) -> pd.Series:
     """24 hourly temperatures in °C from `origin` (a midnight, UTC).
 
     Without an origin, it forecasts the day after the data ends: the only
@@ -61,13 +70,15 @@ def forecast(model: NeuralForecaster, weather: pd.DataFrame, origin: pd.Timestam
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Forecast Trento's temperature for one UTC day.")
-    parser.add_argument("--model", required=True, type=Path, help="a checkpoint saved by the notebooks, e.g. models/linear_c.pt")
+    parser.add_argument("--model", default=DEFAULT_MODELS, type=Path, nargs="+",
+                        help="one or more checkpoints saved by the notebooks; with several, their forecasts are "
+                             f"averaged (default: the final pick, {' '.join(str(p) for p in DEFAULT_MODELS)})")
     parser.add_argument("--data", default=DEFAULT_DATA, type=Path, help=f"hourly weather CSV (default: {DEFAULT_DATA})")
     parser.add_argument("--origin", help="first forecast hour, a date such as 2026-10-30 (00:00 UTC); "
                                          "default: the day after the data ends")
     args = parser.parse_args(argv)
 
-    model = NeuralForecaster.load(args.model)
+    model = NeuralForecaster.load(args.model[0]) if len(args.model) == 1 else AveragedForecaster.load(args.model)
     try:
         result = forecast(model, load_weather(args.data), args.origin)
     except ValueError as e:
@@ -75,8 +86,10 @@ def main(argv: list[str] | None = None) -> int:
         # in the arguments, not bugs.
         print(f"error: {e}", file=sys.stderr)
         return 2
-    print(f"{args.model.name}: {type(model.model).__name__}, trained on data up to {model.data_until}",
-          file=sys.stderr)
+    members = model.members if isinstance(model, AveragedForecaster) else [model]
+    names = ", ".join(f"{p.name} ({type(m.model).__name__})" for p, m in zip(args.model, members))
+    note = "average of " if len(members) > 1 else ""
+    print(f"{note}{names}; trained on data up to {model.data_until}", file=sys.stderr)
     result.round(2).to_csv(sys.stdout, lineterminator="\n")
     return 0
 

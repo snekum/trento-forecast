@@ -1,3 +1,5 @@
+import io
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,7 +9,7 @@ from trento_forecast.checkpoint import save_checkpoint
 from trento_forecast.features import InputSpec
 from trento_forecast.forecast import forecast, load_weather, main
 from trento_forecast.networks import MLP
-from trento_forecast.neural_forecaster import NeuralForecaster
+from trento_forecast.neural_forecaster import AveragedForecaster, NeuralForecaster
 from trento_forecast.training import History, TrainConfig
 
 COLS = ("temperature_2m", "relative_humidity_2m", "surface_pressure")
@@ -25,10 +27,10 @@ def weather(days: int = 30) -> pd.DataFrame:
     }, index=index)
 
 
-def model(df: pd.DataFrame) -> NeuralForecaster:
-    spec = InputSpec.fit(df.loc[:UNTIL], COLS, calendar=True)
-    torch.manual_seed(0)  # untrained weights are enough to test the plumbing
-    return NeuralForecaster(MLP(n_inputs=spec.n_inputs, hidden=8, n_hidden=2), spec, UNTIL)
+def model(df: pd.DataFrame, seed: int = 0, until: pd.Timestamp = UNTIL) -> NeuralForecaster:
+    spec = InputSpec.fit(df.loc[:until], COLS, calendar=True)
+    torch.manual_seed(seed)  # untrained weights are enough to test the plumbing
+    return NeuralForecaster(MLP(n_inputs=spec.n_inputs, hidden=8, n_hidden=2), spec, until)
 
 
 def test_default_is_the_day_after_the_data_ends():
@@ -81,3 +83,44 @@ def test_command_line_prints_24_rows_of_csv(tmp_path, capsys):
 
     assert main(["--model", str(tmp_path / "m.pt"), "--data", str(tmp_path / "weather.csv"), "--origin", "2024-01-25 06:00"]) == 2
     assert "error: forecasts start at 00:00 UTC" in capsys.readouterr().err
+
+
+def test_average_is_the_hour_by_hour_mean_of_its_models():
+    df = weather()
+    a, b = model(df, seed=0), model(df, seed=1)
+    history = df[df.index < pd.Timestamp("2024-01-25", tz="UTC")]
+    assert not np.allclose(a(history), b(history))  # two different models, or the test proves nothing
+    np.testing.assert_allclose(AveragedForecaster([a, b])(history), (a(history) + b(history)) / 2)
+
+
+def test_average_refuses_a_start_inside_any_models_data():
+    # One model was tuned up to 22 January: the average can't be scored on
+    # 21 January, even though the other model never saw it.
+    df = weather()
+    later = model(df, seed=1, until=pd.Timestamp("2024-01-22 23:00", tz="UTC"))
+    avg = AveragedForecaster([model(df), later])
+    assert avg.data_until == later.data_until
+    with pytest.raises(ValueError, match="trained or validated"):
+        forecast(avg, df, "2024-01-22")
+
+
+def test_command_line_averages_several_checkpoints(tmp_path, capsys):
+    df = weather()
+    df.to_csv(tmp_path / "weather.csv")
+    paths = []
+    for seed in (0, 1):
+        m = model(df, seed=seed)
+        paths.append(str(tmp_path / f"m{seed}.pt"))
+        save_checkpoint(paths[-1], m.model, m.spec, UNTIL, TrainConfig(), History(val_mae=[1.0], best_epoch=1))
+
+    assert main(["--model", *paths, "--data", str(tmp_path / "weather.csv"), "--origin", "2024-01-25"]) == 0
+    out = capsys.readouterr()
+    printed = pd.read_csv(io.StringIO(out.out))["temperature_2m"].to_numpy()
+    expected = forecast(AveragedForecaster.load(paths), df, "2024-01-25").round(2).to_numpy()
+    np.testing.assert_array_equal(printed, expected)
+    assert out.err.startswith("average of m0.pt (MLP), m1.pt (MLP)")
+
+
+def test_default_model_is_the_final_pick():
+    from trento_forecast.forecast import DEFAULT_MODELS
+    assert [p.name for p in DEFAULT_MODELS] == ["mlp64_seed0.pt", "mlp64_seed1.pt"]

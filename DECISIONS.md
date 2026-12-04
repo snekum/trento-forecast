@@ -452,7 +452,8 @@ Dropout switches off a random share of the hidden units at each training step (S
 - **0.095 better than the old bar (linear C, 1.180) and 19% better than the best baseline.** Same order as on validation.
 - **No warm-year bias in the trained models** (−0.05 to −0.02). The 30-year climatology runs 2.1 °C cold because of the warming trend, worse than the 9-year version (2.52), so it's a weak reference here and skill scores against it would flatter every model.
 - **NHITS is best for roughly the first eight hours** (0.18 one hour ahead against 0.31), the averaged MLP after that, as on validation.
-- **Not done yet:** the forecast command and Docker image still load one checkpoint (linear C by default). Serving the average means saving both MLP runs and averaging them in the command.
+- **Served by the forecast command.** `AveragedForecaster` (in `neural_forecaster.py`) wraps several saved models and returns the hour-by-hour mean, under the same contract as one model, so the evaluator and the command need no special case. `--model` takes several checkpoints and defaults to `models/mlp64_seed0.pt models/mlp64_seed1.pt`. The default lives in the command, not in a Docker `CMD`, because Docker replaces a `CMD` whole as soon as any argument is given: `docker run ... --origin 2026-10-30` used to drop the model and fail. Notebook 14 saves the pair and runs it through the evaluator on the test year to check it reproduces the scored forecasts.
+- **Saved as scored, not retrained on everything.** The served models are trained to 2024-10 and early-stopped on 2024-25, exactly what the test year scored. Retraining on all years up to 2026-10 would add two years of data (under 5%), but the served model would then be one nobody scored. The average refuses origins up to 2025-10-31 23:00, the latest of its members' cut-offs.
 
 ## Running it elsewhere (ops)
 

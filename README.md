@@ -57,7 +57,6 @@ NHITS is best for the first eight hours or so; the averaged MLP is best after th
 ## Next steps
 
 - Neighbouring grid cells as inputs (the spatio-temporal version).
-- Serve the averaged MLP from the forecast command (it loads one checkpoint today).
 - GitHub Actions running the tests on every push.
 - Live inputs, a forecast log, and a rolling score against the baselines once ERA5 catches up.
 
@@ -68,23 +67,24 @@ Needs [uv](https://docs.astral.sh/uv/). Python 3.12.
 ```bash
 uv sync                      # add --extra nhits for notebooks 08, 11, 12, 14
 uv run python scripts/download_data.py --start 1979-11-01 --out data/raw/trento_hourly_utc_1979.csv
-uv run pytest                # 97 tests
+uv run pytest                # 101 tests
 ```
 
 The notebooks train their own models and cache every run under `data/runs/` (not in git). A full rerun of all notebooks takes several hours on a laptop CPU.
 
-Forecast the day after the data ends, from a saved model. The command loads one checkpoint, so it doesn't serve the averaged MLP yet (see next steps).
+Forecast the day after the data ends with the final pick (notebook 14 saves the two MLP runs; given several checkpoints, the command averages them hour by hour):
 
 ```bash
+uv run python -m trento_forecast.forecast                       # the final pick, the day after the data ends
+uv run python -m trento_forecast.forecast --origin 2026-10-30
 uv run python -m trento_forecast.forecast --model models/linear_c.pt
-uv run python -m trento_forecast.forecast --model models/mlp.pt --origin 2026-10-30
 ```
 
 Or with Docker (data and models are mounted, not copied into the image):
 
 ```bash
 docker build -t trento-forecast .
-docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast
+docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast   # serves the final pick
 ```
 
 ## Layout

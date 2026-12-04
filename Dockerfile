@@ -4,7 +4,8 @@
 #
 #   docker build -t trento-forecast .
 #   docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast
-#   docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast --model models/mlp.pt --origin 2026-10-30
+#   docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast --origin 2026-10-30
+#   docker run --rm -v ./data:/app/data -v ./models:/app/models trento-forecast --model models/linear_c.pt
 #
 # Layout follows uv's Docker guide (docs.astral.sh/uv/guides/integration/docker).
 
@@ -53,10 +54,9 @@ USER forecaster
 # Put the environment uv built first on the PATH, so "python" is its Python.
 ENV PATH="/app/.venv/bin:$PATH"
 
-# ENTRYPOINT is the command; CMD is its default arguments, replaced by
-# whatever comes after the image name in "docker run". Exec form (a JSON
-# list) so Python runs directly, without a shell wrapped around it.
-# Linear C is the default because it's the bar every model has to beat; the
-# final pick replaces it.
+# ENTRYPOINT is the command; anything after the image name in "docker run"
+# is passed to it as arguments. Exec form (a JSON list) so Python runs
+# directly, without a shell wrapped around it. No CMD: the command's own
+# default model is the final pick (two MLP 64×2 runs, averaged). A CMD would
+# be replaced whole by any argument, so "--origin ..." alone would drop it.
 ENTRYPOINT ["python", "-m", "trento_forecast.forecast"]
-CMD ["--model", "models/linear_c.pt"]
