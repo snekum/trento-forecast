@@ -1,0 +1,11 @@
+# Allowlist: leave everything out of the build, then let back in only what
+# the image needs. Anything added to the repo later stays out unless named
+# here, so nothing ends up in an image by accident. That matters because a
+# file copied into an image stays readable in it.
+# Left out on purpose: .venv (built for Windows, useless on Linux), data/ and
+# models/ (mounted when the container runs), notebooks and tests.
+*
+!pyproject.toml
+!uv.lock
+!src/
+**/__pycache__

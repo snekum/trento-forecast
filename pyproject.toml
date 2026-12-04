@@ -21,6 +21,20 @@ nhits = [
     "neuralforecast>=3.4.0",
 ]
 
+# On Linux, PyPI's torch comes with NVIDIA's GPU libraries (CUDA), several GB
+# that this CPU-only project never uses. The Docker image and CI run Linux, so
+# Linux takes torch from PyTorch's CPU-only index instead (the setup in uv's
+# PyTorch guide). Windows and macOS already get CPU builds from PyPI, so the
+# marker leaves them alone: the laptop keeps the build every result so far
+# came from. explicit = true: only packages named here come from that index.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [build-system]
 requires = ["uv_build>=0.12.0,<0.13.0"]
 build-backend = "uv_build"
